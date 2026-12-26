@@ -88,7 +88,7 @@ struct ColorIndicator: View {
     }
 }
 
-/// 服务页通用的「工具」分组（深圳 / 香港均显示）
+/// 所有城市共用的工具，未开启定位时也显示。
 struct ServiceToolsSection: View {
     var body: some View {
         Section("工具") {

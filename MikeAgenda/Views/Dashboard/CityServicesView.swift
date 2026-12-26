@@ -24,6 +24,18 @@ struct CityServicesView: View {
             case .other, nil:
                 EmptyView()
             }
+
+            #if !targetEnvironment(macCatalyst)
+            Section("生活") {
+                NavigationLink {
+                    LocalAlarmListView()
+                } label: {
+                    Label("任务闹钟", systemImage: "alarm.fill")
+                }
+            }
+            #endif
+
+            ServiceToolsSection()
         }
         .navigationTitle(city?.title ?? "服务")
         .toolbar {

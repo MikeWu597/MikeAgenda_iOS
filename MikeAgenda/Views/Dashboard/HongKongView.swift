@@ -52,8 +52,6 @@ struct HongKongView: View {
                 }
             }
         }
-
-        ServiceToolsSection()
     }
 
     private func openURL(_ urlString: String) {
