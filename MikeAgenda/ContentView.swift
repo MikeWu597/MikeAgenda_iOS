@@ -33,7 +33,6 @@ struct ContentView: View {
 }
 
 struct MainTabView: View {
-    @ObservedObject private var locationService = LocationService.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
@@ -46,7 +45,6 @@ struct MainTabView: View {
                 tabView
             }
         }
-        .onAppear { locationService.requestLocation() }
     }
 
     private var tabView: some View {
@@ -72,13 +70,11 @@ struct MainTabView: View {
                 Label("课表", systemImage: "calendar")
             }
 
-            if locationService.isInShenzhen || locationService.isInHongKong || locationService.manualCity != nil {
-                NavigationStack {
-                    servicesView
-                }
-                .tabItem {
-                    Label("服务", systemImage: "building.2.fill")
-                }
+            NavigationStack {
+                CityServicesView()
+            }
+            .tabItem {
+                Label("服务", systemImage: "building.2.fill")
             }
 
             NavigationStack {
@@ -89,30 +85,16 @@ struct MainTabView: View {
             }
         }
     }
-
-    @ViewBuilder
-    private var servicesView: some View {
-        if locationService.manualCity == "hk" || (locationService.manualCity == nil && locationService.isInHongKong) {
-            HongKongView()
-        } else {
-            ShenzhenView()
-        }
-    }
 }
 
 /// iPad 专用：左侧固定边栏菜单 + 右侧内容区
 struct SidebarView: View {
-    @ObservedObject private var locationService = LocationService.shared
     @State private var selection: SidebarItem? = .dashboard
 
     private enum SidebarItem: Hashable {
         case dashboard, items, courses, services
         case cycles, renewals, projects, checklists
         case settings
-    }
-
-    private var showServices: Bool {
-        locationService.isInShenzhen || locationService.isInHongKong || locationService.manualCity != nil
     }
 
     var body: some View {
@@ -122,9 +104,7 @@ struct SidebarView: View {
                     Label("首页", systemImage: "house.fill").tag(SidebarItem.dashboard)
                     Label("事项", systemImage: "checklist").tag(SidebarItem.items)
                     Label("课表", systemImage: "calendar").tag(SidebarItem.courses)
-                    if showServices {
-                        Label("服务", systemImage: "building.2.fill").tag(SidebarItem.services)
-                    }
+                    Label("服务", systemImage: "building.2.fill").tag(SidebarItem.services)
                 }
                 Section("管理") {
                     Label("周期任务", systemImage: "arrow.triangle.2.circlepath").tag(SidebarItem.cycles)
@@ -154,11 +134,7 @@ struct SidebarView: View {
         case .courses:
             CourseListView()
         case .services:
-            if locationService.manualCity == "hk" || (locationService.manualCity == nil && locationService.isInHongKong) {
-                HongKongView()
-            } else {
-                ShenzhenView()
-            }
+            CityServicesView()
         case .cycles:
             CycleListView()
         case .renewals:
