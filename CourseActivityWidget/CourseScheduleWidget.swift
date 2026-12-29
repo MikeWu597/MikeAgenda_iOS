@@ -15,6 +15,7 @@ struct RefreshCoursesIntent: AppIntent {
 struct CourseScheduleEntry: TimelineEntry {
     let date: Date
     let courses: [WidgetCourse]
+    var emptyMessage = "今天没有课"
 }
 
 struct WidgetCourse: Identifiable {
@@ -42,78 +43,48 @@ struct CourseScheduleProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CourseScheduleEntry>) -> Void) {
         Task {
-            let courses = await fetchTodayCourses()
-            let entry = CourseScheduleEntry(date: Date(), courses: courses)
-            let nextUpdate = Calendar.current.date(byAdding: .minute, value: 1, to: Date()) ?? Date()
-            completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+            let schedule = await fetchSchedule()
+            let now = Date()
+            let midnight = SchoolCalendar.addingDays(1, to: SchoolCalendar.calendar.startOfDay(for: now))
+            // The system can defer a refresh, so include midnight and today's course endings.
+            let endings = schedule?.courses(on: now).compactMap { $0.endDate(on: now) }.filter { $0 > now } ?? []
+            let dates = Set([now, midnight] + endings).sorted()
+            let entries = dates.map { entry(schedule, at: $0) }
+            completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60))))
         }
     }
 
-    private func fetchTodayCourses() async -> [WidgetCourse] {
-        guard let baseURL = getBaseURL(),
-              let session = getSession() else { return [] }
+    private func entry(_ schedule: CourseSchedule?, at date: Date) -> CourseScheduleEntry {
+        let courses = (schedule?.courses(on: date) ?? []).map { course in
+            WidgetCourse(
+                id: String(course.id), code: course.courseCode, name: course.courseName,
+                venue: course.venue ?? "", startTime: course.startTime, endTime: course.endTime,
+                color: course.courseColor ?? "#409eff",
+                isEnded: (course.endDate(on: date) ?? date) <= date
+            )
+        }.sorted { a, b in
+            if a.isEnded != b.isEnded { return !a.isEnded }
+            return a.startTime < b.startTime
+        }
+        let readingWeek = schedule?.semester?.isReadingWeek(on: date) == true
+        let emptyMessage = schedule == nil ? "课表暂不可用" : readingWeek ? "Reading Week\n本周停课" : "今天没有课"
+        return CourseScheduleEntry(date: date, courses: courses, emptyMessage: emptyMessage)
+    }
 
-        guard let url = URL(string: "\(baseURL)/api/getCourses") else { return [] }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    private func fetchSchedule() async -> CourseSchedule? {
+        guard let baseURL = readKeychain(key: "mikeagenda.baseURL").flatMap(URL.init(string:)),
+              let session = getSession() else { return nil }
+
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/getCourses"))
         request.setValue(session, forHTTPHeaderField: "session")
         request.setValue("session=\(session)", forHTTPHeaderField: "Cookie")
-
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let list = json["courses"] as? [[String: Any]] else { return [] }
-
-            let cal = Calendar.current
-            let dayOfWeek = cal.component(.weekday, from: Date()) - 1
-            let now = Date()
-
-            return list.compactMap { item in
-                let isActive: Bool
-                if let b = item["is_active"] as? Bool { isActive = b }
-                else if let i = item["is_active"] as? Int { isActive = i != 0 }
-                else { isActive = true }
-                guard isActive else { return nil }
-
-                let day: Int
-                if let d = item["day"] as? Int { day = d }
-                else if let s = item["day"] as? String { day = Int(s) ?? 0 }
-                else { day = 0 }
-                guard day == dayOfWeek else { return nil }
-
-                let endTime = item["end_time"] as? String ?? "00:00"
-                let endParts = endTime.split(separator: ":").compactMap { Int($0) }
-                let ended: Bool
-                if endParts.count >= 2,
-                   let endDate = cal.date(bySettingHour: endParts[0], minute: endParts[1], second: 0, of: now) {
-                    ended = endDate <= now
-                } else {
-                    ended = false
-                }
-
-                let id = (item["id"] as? Int).map(String.init) ?? (item["id"] as? String) ?? UUID().uuidString
-                return WidgetCourse(
-                    id: id,
-                    code: item["course_code"] as? String ?? "",
-                    name: item["course_name"] as? String ?? "",
-                    venue: item["venue"] as? String ?? "",
-                    startTime: item["start_time"] as? String ?? "",
-                    endTime: endTime,
-                    color: item["course_color"] as? String ?? "#409eff",
-                    isEnded: ended
-                )
-            }.sorted { a, b in
-                if a.isEnded != b.isEnded { return !a.isEnded }
-                return a.startTime < b.startTime
-            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return try JSONDecoder().decode(CourseSchedule.self, from: data)
         } catch {
-            return []
+            return nil
         }
-    }
-
-    private func getBaseURL() -> String? {
-        readKeychain(key: "mikeagenda.baseURL") ?? "https://agenda.hyp.ink"
     }
 
     private func getSession() -> String? {
@@ -122,7 +93,7 @@ struct CourseScheduleProvider: TimelineProvider {
 
     private func readKeychain(key: String) -> String? {
         let service = "cn.matrixecho.MikeAgenda"
-        var query: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
@@ -143,7 +114,8 @@ struct CourseScheduleWidgetEntryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             if entry.courses.isEmpty {
-                Text("今天没有课")
+                Text(entry.emptyMessage)
+                    .multilineTextAlignment(.center)
                     .font(.system(size: 14))
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -166,13 +138,14 @@ struct CourseScheduleWidgetEntryView: View {
                     .opacity(course.isEnded ? 0.5 : 1)
                 }
                 Spacer(minLength: 0)
-                Button(intent: RefreshCoursesIntent()) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13))
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            Button(intent: RefreshCoursesIntent()) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 13))
+            }
+            .accessibilityLabel("刷新课表")
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(7)
     }

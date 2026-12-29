@@ -30,6 +30,7 @@ final class SessionService: ObservableObject {
         isAuthenticated = false
         ConnectionProfileStore.clearSession()
         ConnectionProfileStore.clearWebCookies()
+        CourseListViewModel.shared.clear()
     }
 
     func notifyProfileChanged() {

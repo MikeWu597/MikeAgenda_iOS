@@ -41,11 +41,6 @@ struct ProjectRecordsResponse: Decodable {
     let records: [ProjectRecord]?
 }
 
-struct CoursesResponse: Decodable {
-    let success: Bool
-    let courses: [Course]?
-}
-
 struct CyclesResponse: Decodable {
     let success: Bool
     let cycles: [Cycle]?

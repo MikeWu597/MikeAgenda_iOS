@@ -529,6 +529,7 @@
     </div>
 
     <script src="/vendor/vue/vue.global.prod.js"></script>
+    <script src="/js/course_schedule.js"></script>
     <script src="/vendor/element-plus/index.full.js"></script>
     <script src="/vendor/element-plus-icons/icons-vue.iife.min.js"></script>
     <script>
@@ -952,7 +953,7 @@
                     }
                 };
 
-                // 加载当天课表（按旧版：按星期过滤；若为今天过滤已结束课程）
+                // 根据所选日期、授课周次及 Reading Week 加载课表
                 const loadCourses = async () => {
                     const session = getSession();
                     if (!session) {
@@ -983,29 +984,7 @@
                             return;
                         }
 
-                        const list = Array.isArray(data.courses) ? data.courses : [];
-                        const date = currentDate.value;
-                        const dayOfWeek = date.getDay();
-
-                        const filtered = list
-                            .filter(c => c && c.is_active && c.day === dayOfWeek)
-                            .sort((a, b) => {
-                                const [ah, am] = String(a.start_time || '00:00').split(':').map(Number);
-                                const [bh, bm] = String(b.start_time || '00:00').split(':').map(Number);
-                                return (ah - bh) || (am - bm);
-                            });
-
-                        const now = new Date();
-                        const isToday = date.toDateString() === now.toDateString();
-                        const display = isToday
-                            ? filtered.filter(c => {
-                                const [eh, em] = String(c.end_time || '00:00').split(':').map(Number);
-                                const endTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), eh, em, 0, 0);
-                                return endTime > now;
-                            })
-                            : filtered;
-
-                        courses.value = display;
+                        courses.value = CourseSchedule.onDate(data, currentDate.value);
                     } catch (error) {
                         console.error('Error loading courses:', error);
                         courses.value = [];
@@ -1078,13 +1057,10 @@
                     if (await checkAuth()) {
                         // 检查URL参数中的日期
                         const urlParams = new URLSearchParams(window.location.search);
-                        const dateParam = urlParams.get('date');
-                        if (dateParam) {
-                            const date = new Date(dateParam.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3'));
-                            if (!isNaN(date.getTime())) {
-                                currentDate.value = date;
-                                selectedDate.value = date;
-                            }
+                        const date = CourseSchedule.localDate(urlParams.get('date'));
+                        if (date) {
+                            currentDate.value = date;
+                            selectedDate.value = date;
                         }
                         await loadAllData();
 
@@ -1093,8 +1069,9 @@
 
                         const onVisible = () => {
                             if (document.visibilityState === 'visible') {
-                                // 回到前台时重读配置，立即生效
+                                // 回到前台时重读配置和其他设备修改的课表
                                 startAutoRefresh();
+                                loadCourses();
                             }
                         };
                         document.addEventListener('visibilitychange', onVisible);

@@ -1,192 +1,275 @@
 import SwiftUI
 
 struct CourseListView: View {
-    @StateObject private var viewModel = CourseListViewModel()
-    @State private var showForm = false
-    @State private var editCourse: Course?
+    private enum Editor: Identifiable {
+        case semester(Semester?)
+        case course(Course?, Semester?)
 
-    private let hourHeight: CGFloat = 60
-    private let timeColWidth: CGFloat = 52
-    private let days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-    private let dayIndices = [1, 2, 3, 4, 5, 6, 0]
-
-    private var effectiveStartHour: Int {
-        guard !viewModel.courses.isEmpty else { return 8 }
-        let minHour = viewModel.courses.compactMap { course -> Int? in
-            let parts = course.startTime.split(separator: ":").compactMap { Int($0) }
-            return parts.first
-        }.min() ?? 8
-        return max(0, minHour - 1)
+        var id: String {
+            switch self {
+            case .semester: return "semester"
+            case .course(let course, _): return "course-\(course?.id ?? 0)"
+            }
+        }
     }
 
-    private var effectiveEndHour: Int {
-        guard !viewModel.courses.isEmpty else { return 22 }
-        let maxHour = viewModel.courses.compactMap { course -> Int? in
-            let parts = course.endTime.split(separator: ":").compactMap { Int($0) }
-            return parts.first
-        }.max() ?? 22
-        return min(24, maxHour + 1)
-    }
+    @ObservedObject private var model = CourseListViewModel.shared
+    @State private var editor: Editor?
+    @State private var pendingDelete: Course?
+    @State private var deletionError: String?
+    @State private var showAll = false
+    @State private var selectedWeek: Int?
+    @State private var today = Date()
+
+    private var semester: Semester? { model.semester }
+    private var currentWeek: Int? { semester?.week(on: today) }
+    private var week: Int? { selectedWeek ?? currentWeek }
+    private var visibleCourses: [Course] { model.schedule?.courses(inWeek: week) ?? [] }
 
     var body: some View {
         VStack(spacing: 0) {
-            if viewModel.isLoading {
+            if let message = model.loadError {
+                HStack {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                    Spacer()
+                    Button("重试") { Task { await model.load() } }
+                }
+                .font(.subheadline)
+                .padding()
+            }
+            if let schedule = model.schedule {
+                Picker("查看方式", selection: $showAll) {
+                    Text("周课表").tag(false)
+                    Text("全部课程").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+
+                if schedule.semester == nil {
+                    if schedule.supportsSemester {
+                        Button { editor = .semester(nil) } label: {
+                            Label("设置学期，按周安排课程", systemImage: "calendar.badge.plus")
+                                .font(.subheadline)
+                        }
+                        .padding(.vertical, 8)
+                    } else {
+                        Text("当前服务器仅支持每周课表，升级服务端后可设置学期。")
+                            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
+                    }
+                }
+                if showAll {
+                    allCourses
+                } else {
+                    if let semester { weekBar(semester) }
+                    weekContent
+                        .contentShape(Rectangle())
+                        .simultaneousGesture(weekSwipe)
+                }
+            } else if model.isLoading {
                 Spacer()
-                ProgressView()
-                Spacer()
-            } else if viewModel.courses.isEmpty {
-                Spacer()
-                EmptyStateView(icon: "calendar", message: "暂无课程", action: { showForm = true }, actionLabel: "添加课程")
+                ProgressView("加载课表…")
                 Spacer()
             } else {
-                scheduleGrid
+                Spacer()
             }
         }
         .navigationTitle("课程表")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button { showForm = true } label: { Image(systemName: "plus") }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { editor = .semester(semester) } label: {
+                    Label("学期设置", systemImage: "gearshape")
+                }
+                .disabled(model.schedule?.supportsSemester != true)
+                Button { editor = .course(nil, semester) } label: {
+                    Label("添加课程", systemImage: "plus")
+                }
+                .disabled(model.schedule == nil)
+            }
         }
-        .task { await viewModel.load() }
-        .refreshable { await viewModel.load() }
-        .sheet(isPresented: $showForm) {
-            NavigationStack { CourseFormView(onSaved: { Task { await viewModel.load() } }) }
+        .task {
+            today = Date()
+            await model.load()
         }
-        .sheet(item: $editCourse) { course in
-            NavigationStack { CourseFormView(course: course, onSaved: { Task { await viewModel.load() } }) }
+        .refreshable { await model.load() }
+        .onChange(of: semester) { previous, next in
+            if previous?.start != next?.start || (selectedWeek ?? 0) > (next?.weekCount ?? 0) {
+                selectedWeek = nil
+            }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = Date() }
+        .sheet(item: $editor) { destination in
+            NavigationStack {
+                switch destination {
+                case .semester(let term): SemesterFormView(semester: term)
+                case .course(let course, let term): CourseFormView(course: course, semester: term)
+                }
+            }
+        }
+        .alert("删除课程？", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+               presenting: pendingDelete) { course in
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                Task {
+                    do { try await model.delete(course) }
+                    catch { deletionError = error.localizedDescription }
+                }
+            }
+        } message: { course in
+            Text("将删除“\(course.courseName)”的所有授课周次。")
+        }
+        .alert("删除失败", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
+            Button("知道了", role: .cancel) {}
+        } message: { Text(deletionError ?? "") }
     }
 
-    private var scheduleGrid: some View {
-        let allCourses = viewModel.courses
-        let totalHours = effectiveEndHour - effectiveStartHour
-        let totalHeight = CGFloat(totalHours) * hourHeight
-        let availableWidth = UIScreen.main.bounds.width - timeColWidth - 24
-        let dayColWidth = availableWidth / 7
-
-        return ScrollView(.vertical) {
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    Rectangle().fill(.clear).frame(width: timeColWidth)
-                    ForEach(Array(zip(days, dayIndices)), id: \.1) { label, _ in
-                        Text(label)
-                            .font(.caption.bold())
-                            .frame(width: dayColWidth, height: 28)
-                            .background(.regularMaterial)
-                            .overlay(Divider(), alignment: .trailing)
-                    }
+    private func weekBar(_ term: Semester) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(term.name)
+                    .lineLimit(1).font(.subheadline.weight(.medium))
+                Spacer()
+                Button("本周") { selectedWeek = nil }
+                    .font(.subheadline).disabled(selectedWeek == nil)
+            }
+            HStack(spacing: 8) {
+                Button { move(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 40, height: 40)
                 }
-                .overlay(Divider(), alignment: .bottom)
-
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        ForEach(effectiveStartHour..<effectiveEndHour, id: \.self) { hour in
-                            Text(String(format: "%02d:00", hour))
-                                .font(.system(size: 10))
-                                .foregroundColor(.secondary)
-                                .frame(width: timeColWidth, height: hourHeight)
-                                .overlay(Divider(), alignment: .bottom)
+                .accessibilityLabel("上一周").disabled(!canMove(-1))
+                Spacer(minLength: 0)
+                Menu {
+                    ForEach(1...term.weekCount, id: \.self) { n in
+                        Button {
+                            selectedWeek = n == currentWeek ? nil : n
+                        } label: {
+                            let label = "第 \(n) 周  ·  \(weekRange(term, n))" + (term.readingWeeks.contains(n) ? " · Reading Week" : "")
+                            if n == week { Label(label, systemImage: "checkmark") } else { Text(label) }
                         }
                     }
-                    .overlay(Divider(), alignment: .trailing)
+                } label: {
+                    VStack(spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(week.map { "第 \($0) 周 / 共 \(term.weekCount) 周" } ?? term.status(on: today))
+                                .font(.headline)
+                            Image(systemName: "chevron.down").font(.caption.bold())
+                        }
+                        Text(week.map { weekRange(term, $0) } ?? "选择教学周")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityHint("选择教学周")
+                Spacer(minLength: 0)
+                Button { move(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("下一周").disabled(!canMove(1))
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
+    }
 
-                    ForEach(Array(zip(days, dayIndices)), id: \.1) { _, dayIdx in
-                        let dayCourses = allCourses.filter { $0.day == dayIdx }
-                        ZStack(alignment: .topLeading) {
-                            VStack(spacing: 0) {
-                                ForEach(0..<totalHours, id: \.self) { _ in
-                                    Color.clear
-                                        .frame(height: hourHeight)
-                                        .overlay(Divider(), alignment: .bottom)
+    private func weekRange(_ term: Semester, _ n: Int) -> String {
+        "\(SchoolCalendar.shortDate(term.date(week: n))) – \(SchoolCalendar.shortDate(term.date(week: n, day: 0)))"
+    }
+
+    private func canMove(_ delta: Int) -> Bool {
+        guard let semester else { return false }
+        let index = week ?? (today < semester.start ? 0 : semester.weekCount + 1)
+        return (1...semester.weekCount).contains(index + delta)
+    }
+
+    private func move(_ delta: Int) {
+        guard let semester, canMove(delta) else { return }
+        let index = week ?? (today < semester.start ? 0 : semester.weekCount + 1)
+        let next = index + delta
+        selectedWeek = next == currentWeek ? nil : next
+    }
+
+    private var weekSwipe: some Gesture {
+        DragGesture(minimumDistance: 32).onEnded { drag in
+            let d = drag.translation
+            if abs(d.width) > max(55, abs(d.height) * 1.6) { move(d.width < 0 ? 1 : -1) }
+        }
+    }
+
+    @ViewBuilder
+    private var weekContent: some View {
+        if let term = semester, week == nil {
+            let before = today < term.start
+            EmptyStateView(icon: "calendar", message: before ? "开学日期 \(SchoolCalendar.iso(term.start))" : "结束日期 \(SchoolCalendar.iso(term.end))",
+                           action: { selectedWeek = before ? 1 : term.weekCount },
+                           actionLabel: before ? "查看第一周" : "查看最后一周")
+                .frame(maxHeight: .infinity)
+        } else if let week, semester?.readingWeeks.contains(week) == true {
+            ContentUnavailableView("Reading Week", systemImage: "book",
+                                   description: Text("本周停课，其他周次的安排不变。"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if visibleCourses.isEmpty {
+            noCourses
+        } else {
+            CourseGrid(courses: visibleCourses, monday: week.flatMap { semester?.date(week: $0) },
+                       edit: { editor = .course($0, semester) }, delete: { pendingDelete = $0 })
+        }
+    }
+
+    private var noCourses: some View {
+        EmptyStateView(icon: "calendar", message: model.courses.isEmpty ? "暂无课程" : "本周没有安排课程",
+                       action: { editor = .course(nil, semester) }, actionLabel: "添加课程")
+            .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var allCourses: some View {
+        if model.courses.isEmpty {
+            noCourses
+        } else {
+            List {
+                if let semester, !semester.readingWeeks.isEmpty {
+                    Label("Reading Week 停课 · " + Course.weekSummary(semester.readingWeeks.sorted()), systemImage: "book")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach([1, 2, 3, 4, 5, 6, 0], id: \.self) { day in
+                    let courses = model.courses.filter { $0.day == day }.sorted { $0.startTime < $1.startTime }
+                    if !courses.isEmpty {
+                        Section(Course.dayNames[day]) {
+                            ForEach(courses) { course in
+                                Button { editor = .course(course, semester) } label: {
+                                    HStack(spacing: 12) {
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .fill(Color(hex: course.courseColor ?? "#409eff")).frame(width: 5)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("\(course.courseCode) · \(course.courseName)").font(.headline)
+                                            Text([course.startTime + "–" + course.endTime, course.venue ?? ""]
+                                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                                            Text(Course.weekSummary(course.teachingWeeks))
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if !course.isActive {
+                                            Text("已停用").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                    }
+                                    .font(.subheadline)
+                                    .contentShape(Rectangle())
                                 }
-                            }
-
-                            ForEach(dayCourses) { course in
-                                let top = offset(for: course.startTime)
-                                let h = offset(for: course.endTime) - top
-                                if h > 0 {
-                                    courseCard(course)
-                                        .frame(height: max(h, 20))
-                                        .offset(y: top)
-                                        .padding(.horizontal, 3)
-                                        .frame(width: dayColWidth, alignment: .leading)
+                                .buttonStyle(.plain)
+                                .swipeActions {
+                                    Button("删除", role: .destructive) { pendingDelete = course }
+                                }
+                                .contextMenu {
+                                    Button("编辑") { editor = .course(course, semester) }
+                                    Button("删除", role: .destructive) { pendingDelete = course }
                                 }
                             }
                         }
-                        .frame(width: dayColWidth, height: totalHeight)
-                        .overlay(Divider(), alignment: .trailing)
                     }
                 }
-            }
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.secondary.opacity(0.2), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(alignment: .topLeading) {
-                if let (yOffset, colX) = currentTimeMarker {
-                    Rectangle()
-                        .fill(.blue)
-                        .frame(width: dayColWidth - 6, height: 2)
-                        .offset(x: timeColWidth + colX * dayColWidth + 3, y: 29 + yOffset)
-                }
-            }
-        }
-        .padding(12)
-    }
-
-    private func offset(for time: String) -> CGFloat {
-        let parts = time.split(separator: ":").compactMap { Int($0) }
-        guard parts.count >= 2 else { return 0 }
-        let minutes = (parts[0] - effectiveStartHour) * 60 + parts[1]
-        return CGFloat(minutes) / 60 * hourHeight
-    }
-
-    private var currentTimeMarker: (y: CGFloat, col: CGFloat)? {
-        let now = Date()
-        let cal = Calendar.current
-        let hour = cal.component(.hour, from: now)
-        let minute = cal.component(.minute, from: now)
-        let weekday = cal.component(.weekday, from: now) - 1
-        guard hour >= effectiveStartHour && hour < effectiveEndHour else { return nil }
-        guard let col = dayIndices.firstIndex(of: weekday) else { return nil }
-        let minutes = (hour - effectiveStartHour) * 60 + minute
-        return (CGFloat(minutes) / 60 * hourHeight, CGFloat(col))
-    }
-
-    private func courseCard(_ course: Course) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(course.courseCode)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(course.isActive ? .white : .secondary)
-                .lineLimit(1)
-            Text(course.courseName)
-                .font(.system(size: 9))
-                .foregroundColor(course.isActive ? .white.opacity(0.9) : .secondary)
-                .lineLimit(2)
-            if let venue = course.venue, !venue.isEmpty {
-                Text(venue)
-                    .font(.system(size: 8))
-                    .foregroundColor(course.isActive ? .white.opacity(0.7) : .secondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(course.isActive ? Color(hex: course.courseColor ?? "#409eff") : .clear)
-        .overlay(
-            RoundedRectangle(cornerRadius: 4)
-                .stroke(course.isActive ? .clear : Color(hex: course.courseColor ?? "#409eff").opacity(0.5), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .contentShape(RoundedRectangle(cornerRadius: 4))
-        .onTapGesture { editCourse = course }
-        .contextMenu {
-            Button {
-                editCourse = course
-            } label: {
-                Label("编辑", systemImage: "pencil")
-            }
-            Button(role: .destructive) {
-                Task { await viewModel.delete(course) }
-            } label: {
-                Label("删除", systemImage: "trash")
             }
         }
     }

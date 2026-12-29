@@ -2,8 +2,8 @@
 import ActivityKit
 import Foundation
 
-struct CourseActivityAttributes: ActivityAttributes {
-    public struct ContentState: Codable, Hashable {
+nonisolated struct CourseActivityAttributes: ActivityAttributes {
+    public nonisolated struct ContentState: Codable, Hashable {
         var courseCode: String
         var courseName: String
         var venue: String

@@ -22,6 +22,17 @@ enum APIError: LocalizedError {
     }
 }
 
+struct ScheduleConfirmation: Decodable, LocalizedError {
+    enum Reason: String, Decodable {
+        case trim = "TRIM_WEEKS"
+        case conflict = "COURSE_CONFLICT"
+        case changed = "SEMESTER_CHANGED"
+    }
+    let code: Reason
+    let message: String
+    var errorDescription: String? { message }
+}
+
 final class APIClient {
     static let shared = APIClient()
 
@@ -130,38 +141,21 @@ final class APIClient {
 
     // MARK: - Courses
 
-    func getCourses() async throws -> [Course] {
+    func getCourseSchedule() async throws -> CourseSchedule {
         let data = try await get("/api/getCourses")
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let list = json["courses"] as? [[String: Any]] {
-            return list.compactMap { item in
-                let id = (item["id"] as? Int) ?? Int(item["id"] as? String ?? "") ?? 0
-                let code = item["course_code"] as? String ?? ""
-                let name = item["course_name"] as? String ?? ""
-                guard !code.isEmpty else { return nil }
-                let isActive: Bool
-                if let b = item["is_active"] as? Bool { isActive = b }
-                else if let i = item["is_active"] as? Int { isActive = i != 0 }
-                else if let s = item["is_active"] as? String { isActive = Int(s) != 0 }
-                else { isActive = true }
-                let day: Int
-                if let d = item["day"] as? Int { day = d }
-                else if let s = item["day"] as? String { day = Int(s) ?? 0 }
-                else { day = 0 }
-                return Course(id: id > 0 ? id : abs(code.hashValue),
-                    courseCode: code, courseName: name,
-                    courseColor: item["course_color"] as? String,
-                    venue: item["venue"] as? String,
-                    day: day,
-                    startTime: item["start_time"] as? String ?? "",
-                    endTime: item["end_time"] as? String ?? "",
-                    isActive: isActive)
-            }
-        }
-        return []
+        return try decoder.decode(CourseSchedule.self, from: data)
     }
 
-    func addOrUpdateCourse(_ course: Course) async throws {
+    func saveSemester(_ semester: Semester, revision: Int, confirmTrim: Bool) async throws -> CourseSchedule {
+        try await updateSchedule("/api/setSemester", body: [
+            "name": semester.name, "start_date": SchoolCalendar.iso(semester.start),
+            "end_date": SchoolCalendar.iso(semester.end), "semester_revision": revision,
+            "reading_weeks": semester.readingWeeks.sorted().filter { $0 <= semester.weekCount },
+            "confirm_trim": confirmTrim
+        ])
+    }
+
+    func addOrUpdateCourse(_ course: Course, revision: Int, allowConflict: Bool) async throws -> CourseSchedule {
         var body: [String: Any] = [
             "course_code": course.courseCode,
             "course_name": course.courseName,
@@ -170,15 +164,32 @@ final class APIClient {
             "end_time": course.endTime,
             "is_active": course.isActive,
             "venue": course.venue ?? "",
-            "course_color": course.courseColor ?? "",
-            "instructor_name": ""
+            "course_color": course.courseColor ?? "#409eff",
+            "instructor_name": course.instructorName,
+            "semester_revision": revision,
+            "allow_conflict": allowConflict
         ]
         if course.id > 0 { body["id"] = course.id }
-        try await post("/api/addOrUpdateCourse", body: body)
+        if let id = course.semesterID { body["semester_id"] = id }
+        if let weeks = course.teachingWeeks {
+            body["teaching_weeks"] = weeks
+        } else {
+            body["teaching_weeks"] = NSNull()
+        }
+        return try await updateSchedule("/api/addOrUpdateCourse", body: body)
     }
 
-    func deleteCourse(id: Int) async throws {
-        try await post("/api/deleteCourse", body: ["id": id])
+    func deleteCourse(id: Int) async throws -> CourseSchedule {
+        try await updateSchedule("/api/deleteCourse", body: ["id": id])
+    }
+
+    private func updateSchedule(_ path: String, body: [String: Any]) async throws -> CourseSchedule {
+        let data = try await postData(path, body: body)
+        let response = try decoder.decode(SimpleResponse.self, from: data)
+        guard response.success else { throw APIError.serverError(response.message ?? "课表更新失败") }
+        // Legacy course writes returned only an acknowledgement.
+        if let snapshot = try? decoder.decode(CourseSchedule.self, from: data) { return snapshot }
+        return try await getCourseSchedule()
     }
 
     // MARK: - Cycles
@@ -423,6 +434,10 @@ final class APIClient {
     }
 
     private func post(_ path: String, body: [String: Any]) async throws {
+        _ = try await postData(path, body: body)
+    }
+
+    private func postData(_ path: String, body: [String: Any]) async throws -> Data {
         guard let baseURL else { throw APIError.notConfigured }
         let url = baseURL.appendingPathComponent(path)
         var request = URLRequest(url: url)
@@ -433,7 +448,12 @@ final class APIClient {
         if let token = sessionToken { merged["session"] = token }
         request.httpBody = try JSONSerialization.data(withJSONObject: merged)
         let (data, response) = try await session.data(for: request)
+        if (response as? HTTPURLResponse)?.statusCode == 409,
+           let confirmation = try? decoder.decode(ScheduleConfirmation.self, from: data) {
+            throw confirmation
+        }
         try validate(response: response, data: data)
+        return data
     }
 
     private func validate(response: URLResponse, data: Data) throws {

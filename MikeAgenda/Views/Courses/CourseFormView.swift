@@ -1,115 +1,131 @@
 import SwiftUI
 
 struct CourseFormView: View {
-    let course: Course?
-    let onSaved: () -> Void
+    @State private var draft: Course
+    @State private var start: Date
+    @State private var end: Date
+    let semester: Semester?
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var courseCode = ""
-    @State private var courseName = ""
-    @State private var venue = ""
-    @State private var courseColor = "#409eff"
-    @State private var day = 1
-    @State private var startTime = Date()
-    @State private var endTime = Date().addingTimeInterval(3600)
-    @State private var isActive = true
-    @State private var isLoading = false
+    init(course: Course?, semester: Semester?) {
+        self.semester = semester
+        let value = course ?? Course(courseCode: "", courseName: "", courseColor: "#409eff", venue: nil,
+                                     day: 1, startTime: "09:00", endTime: "10:00", isActive: true,
+                                     semesterID: semester?.id)
+        _draft = State(initialValue: value)
+        _start = State(initialValue: Self.time(value.startTime, fallbackHour: 9))
+        _end = State(initialValue: Self.time(value.endTime, fallbackHour: 10))
+    }
 
-    private let days = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-
-    init(course: Course? = nil, onSaved: @escaping () -> Void) {
-        self.course = course
-        self.onSaved = onSaved
+    private var invalidTime: Bool { Self.hhmm(start) >= Self.hhmm(end) }
+    private var missingWeeks: Bool { draft.isActive && draft.teachingWeeks?.isEmpty == true }
+    private var canSave: Bool {
+        !draft.courseCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !draft.courseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !invalidTime && !missingWeeks
     }
 
     var body: some View {
         Form {
             Section("基本信息") {
-                TextField("课程代码", text: $courseCode)
-                TextField("课程名称", text: $courseName)
-                TextField("地点（可选）", text: $venue)
+                TextField("课程代码", text: $draft.courseCode)
+                    .autocorrectionDisabled()
+                TextField("课程名称", text: $draft.courseName)
+                TextField("地点（可选）", text: Binding(get: { draft.venue ?? "" }, set: { draft.venue = $0 }))
+                TextField("授课教师（可选）", text: $draft.instructorName)
                 ColorPicker("颜色标签", selection: Binding(
-                    get: { Color(hex: courseColor) },
-                    set: { courseColor = $0.toHex() }
-                ))
+                    get: { Color(hex: draft.courseColor ?? "#409eff") },
+                    set: { draft.courseColor = $0.toHex() }
+                ), supportsOpacity: false)
             }
             Section("时间") {
-                Picker("星期", selection: $day) {
-                    ForEach(0..<7, id: \.self) { i in Text(days[i]).tag(i) }
-                }
-                DatePicker("开始时间", selection: $startTime, displayedComponents: .hourAndMinute)
-                DatePicker("结束时间", selection: $endTime, displayedComponents: .hourAndMinute)
-            }
-            Section {
-                Toggle("启用", isOn: $isActive)
-            }
-
-            Section {
-                Button {
-                    save()
-                } label: {
-                    HStack {
-                        Spacer()
-                        if isLoading { ProgressView() }
-                        Text(course == nil ? "添加课程" : "保存修改")
-                        Spacer()
+                Picker("星期", selection: $draft.day) {
+                    ForEach([1, 2, 3, 4, 5, 6, 0], id: \.self) { day in
+                        Text(Course.dayNames[day]).tag(day)
                     }
                 }
-                .disabled(courseCode.isEmpty || courseName.isEmpty || isLoading)
+                DatePicker("开始时间", selection: $start, displayedComponents: .hourAndMinute)
+                DatePicker("结束时间", selection: $end, displayedComponents: .hourAndMinute)
+                if invalidTime {
+                    Text("结束时间必须晚于开始时间").font(.footnote).foregroundStyle(.red)
+                }
             }
-        }
-        .navigationTitle(course == nil ? "添加课程" : "编辑课程")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-        }
-        .onAppear {
-            if let course {
-                courseCode = course.courseCode
-                courseName = course.courseName
-                venue = course.venue ?? ""
-                courseColor = course.courseColor ?? "#409eff"
-                day = course.day
-                isActive = course.isActive
-                if let st = parseTime(course.startTime) { startTime = st }
-                if let et = parseTime(course.endTime) { endTime = et }
+            if let semester {
+                TeachingWeekPicker(semester: semester, day: draft.day, isActive: draft.isActive,
+                                   selection: $draft.teachingWeeks)
+                if missingWeeks {
+                    Text("请至少选择一周，或停用这门课。").font(.footnote).foregroundStyle(.red)
+                }
             } else {
-                courseCode = ""; courseName = ""; venue = ""; courseColor = "#409eff"
-                day = 1; isActive = true; startTime = Date(); endTime = Date().addingTimeInterval(3600)
+                Section("授课周次") {
+                    Text("每周授课。设置学期后，可以指定授课周次。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
             }
+            Section { Toggle("启用", isOn: $draft.isActive) }
         }
+        .modifier(ScheduleEditor(title: draft.id == 0 ? "添加课程" : "编辑课程", canSave: canSave) { confirmed in
+            var course = draft
+            course.startTime = Self.hhmm(start)
+            course.endTime = Self.hhmm(end)
+            course.semesterID = semester?.id
+            try await CourseListViewModel.shared.save(course, revision: semester?.revision ?? 0, allowConflict: confirmed)
+        })
     }
 
-    private func save() {
-        isLoading = true
-        let tf = DateFormatter()
-        tf.dateFormat = "HH:mm"
-
-        let course = Course(
-            id: self.course?.id ?? 0,
-            courseCode: courseCode,
-            courseName: courseName,
-            courseColor: courseColor,
-            venue: venue.isEmpty ? nil : venue,
-            day: day,
-            startTime: tf.string(from: startTime),
-            endTime: tf.string(from: endTime),
-            isActive: isActive
-        )
-
-        Task {
-            try? await APIClient.shared.addOrUpdateCourse(course)
-            await MainActor.run {
-                onSaved()
-                dismiss()
-            }
-        }
+    private static func time(_ value: String, fallbackHour: Int) -> Date {
+        let minutes = Course.minutes(value) ?? fallbackHour * 60
+        return SchoolCalendar.calendar.date(from: DateComponents(year: 2001, month: 1, day: 1,
+                                                                hour: minutes / 60, minute: minutes % 60)) ?? Date()
     }
 
-    private func parseTime(_ s: String) -> Date? {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f.date(from: s)
+    private static func hhmm(_ date: Date) -> String {
+        let parts = SchoolCalendar.calendar.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+}
+
+private struct TeachingWeekPicker: View {
+    let semester: Semester
+    let day: Int
+    let isActive: Bool
+    @Binding var selection: [Int]?
+
+    private var weeks: ClosedRange<Int> { 1...semester.weekCount }
+    private var selected: Set<Int> { Set(selection ?? Array(weeks)) }
+    private var count: Int { selected.subtracting(semester.readingWeeks).count }
+
+    var body: some View {
+        Section {
+            HStack(spacing: 8) {
+                Button("全部") { selection = nil }
+                Button("单周") { selection = weeks.filter { !$0.isMultiple(of: 2) } }
+                Button("双周") { selection = weeks.filter { $0.isMultiple(of: 2) } }
+                Button("清空") { selection = [] }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            WeekSelectionGrid(semester: semester, day: day, selection: selected,
+                              disabledWeeks: semester.readingWeeks) { week in
+                var next = selected
+                if !next.insert(week).inserted { next.remove(week) }
+                selection = next.sorted()
+            }
+        } header: {
+            HStack {
+                Text("授课周次")
+                Spacer()
+                Text(isActive ? "实际上课 \(count) 周" : "已停用")
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Course.weekSummary(selection) + (selection == nil ? " · 学期延长时自动包含新增周次" : ""))
+                if !semester.readingWeeks.isEmpty {
+                    Text("Reading Week 停课，保留原授课规则。")
+                }
+            }
+        }
     }
 }
 

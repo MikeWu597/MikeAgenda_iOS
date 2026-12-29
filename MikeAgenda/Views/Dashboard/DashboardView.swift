@@ -2,6 +2,15 @@ import SwiftUI
 
 struct DashboardView: View {
     @StateObject private var viewModel = DashboardViewModel()
+    @ObservedObject private var courseModel = CourseListViewModel.shared
+
+    private var selectedCourses: [Course] {
+        let date = viewModel.selectedDate
+        let now = Date()
+        let today = SchoolCalendar.calendar.isDate(date, inSameDayAs: now)
+        let courses = courseModel.schedule?.courses(on: date) ?? []
+        return today ? courses.filter { ($0.endDate(on: date) ?? now) > now } : courses
+    }
 
     var body: some View {
         ScrollView {
@@ -34,7 +43,6 @@ struct DashboardView: View {
         .onAppear {
             viewModel.loadAll()
             viewModel.startAutoRefresh()
-            CourseActivityService.shared.start()
         }
         .onDisappear {
             viewModel.stopAutoRefresh()
@@ -46,9 +54,10 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var courseSection: some View {
-        if viewModel.teachingStatus && !viewModel.filteredCourses.isEmpty {
-            SectionCard(title: "课表", icon: "calendar", count: viewModel.filteredCourses.count) {
-                ForEach(viewModel.filteredCourses) { course in
+        let courses = selectedCourses
+        if viewModel.teachingStatus && !courses.isEmpty {
+            SectionCard(title: "课表", icon: "calendar", count: courses.count) {
+                ForEach(courses) { course in
                     courseRow(course)
                 }
             }

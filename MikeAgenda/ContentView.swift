@@ -34,6 +34,7 @@ struct ContentView: View {
 
 struct MainTabView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -44,6 +45,12 @@ struct MainTabView: View {
                 // iPhone：底部标签栏
                 tabView
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await CourseListViewModel.shared.load() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            Task { await CourseListViewModel.shared.load() }
         }
     }
 

@@ -8,7 +8,6 @@ final class DashboardViewModel: ObservableObject {
     @Published var cycles: [Cycle] = []
     @Published var renewals: [Renewal] = []
     @Published var projects: [Project] = []
-    @Published var courses: [Course] = []
     @Published var categories: [Category] = []
     @Published var teachingStatus = false
     @Published var projectParticipation: [Int: Bool] = [:]
@@ -34,22 +33,6 @@ final class DashboardViewModel: ObservableObject {
         }
     }
 
-    var filteredCourses: [Course] {
-        let dayOfWeek = Calendar.current.component(.weekday, from: selectedDate) - 1
-        let isToday = Calendar.current.isDateInToday(selectedDate)
-        return courses
-            .filter { $0.isActive && $0.day == dayOfWeek }
-            .filter { course in
-                guard isToday else { return true }
-                let parts = course.endTime.split(separator: ":").compactMap { Int($0) }
-                guard parts.count >= 2 else { return true }
-                let now = Date()
-                let endDate = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: now) ?? now
-                return endDate > now
-            }
-            .sorted { $0.startTime < $1.startTime }
-    }
-
     var filteredRenewals: [Renewal] {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
@@ -73,7 +56,7 @@ final class DashboardViewModel: ObservableObject {
             async let cycs = try? APIClient.shared.getTodayCycles(date: dateString)
             async let rens = try? APIClient.shared.getAllRenewals()
             async let projs = try? APIClient.shared.getProjects()
-            async let crs = try? APIClient.shared.getCourses()
+            async let schedule: Void = CourseListViewModel.shared.load()
             async let teach = try? APIClient.shared.getTeachingStatus()
 
             categories = (await cats) ?? []
@@ -81,7 +64,7 @@ final class DashboardViewModel: ObservableObject {
             cycles = (await cycs) ?? []
             renewals = (await rens) ?? []
             projects = (await projs) ?? []
-            courses = (await crs) ?? []
+            await schedule
             teachingStatus = (await teach) ?? false
 
             // Load project participation

@@ -50,6 +50,11 @@
 			path = CourseActivityWidget;
 			sourceTree = "<group>";
 		};
+		04CADA102F6AAA01006E4C2A /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -75,6 +80,7 @@
 			children = (
 				04BF882C2F69AD1B006E4C2A /* MikeAgenda */,
 				04CA00022F6AAA01006E4C2A /* CourseActivityWidget */,
+				04CADA102F6AAA01006E4C2A /* Shared */,
 				04BF882B2F69AD1B006E4C2A /* Products */,
 			);
 			sourceTree = "<group>";
@@ -106,6 +112,7 @@
 				04CA000B2F6AAA01006E4C2A /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
+				04CADA102F6AAA01006E4C2A /* Shared */,
 				04BF882C2F69AD1B006E4C2A /* MikeAgenda */,
 			);
 			name = MikeAgenda;
@@ -128,6 +135,7 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
+				04CADA102F6AAA01006E4C2A /* Shared */,
 				04CA00022F6AAA01006E4C2A /* CourseActivityWidget */,
 			);
 			name = CourseActivityWidgetExtension;
