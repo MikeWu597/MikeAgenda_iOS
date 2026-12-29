@@ -20,6 +20,12 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <key>NFCReaderUsageDescription</key>
+    <string>HID 使用 NFC 在本机读取居民身份证的卡体管理号、芯片标识和协议数据，不上传或保存。</string>
+    <key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>
+    <array>
+        <string>F049442E43484E</string>
+    </array>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>用于判断是否在深圳地区</string>
     <key>NSPhotoLibraryAddUsageDescription</key>

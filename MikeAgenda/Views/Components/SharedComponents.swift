@@ -124,6 +124,22 @@ struct ServiceToolsSection: View {
                     }
                 }
             }
+            NavigationLink {
+                HIDToolView()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.text.rectangle")
+                        .foregroundStyle(.teal)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("HID")
+                            .foregroundStyle(.primary)
+                        Text("通过 NFC 查看居民身份证芯片信息")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
         }
     }
 }
