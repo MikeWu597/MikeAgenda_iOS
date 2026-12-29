@@ -18,11 +18,19 @@ struct CycleFormView: View {
     init(cycle: Cycle? = nil, onSaved: @escaping () -> Void) {
         self.cycle = cycle
         self.onSaved = onSaved
+        _name = State(initialValue: cycle?.name ?? cycle?.title ?? "")
+        _note = State(initialValue: cycle?.note ?? "")
+        if let rule = cycle?.rule {
+            _cycleType = State(initialValue: rule.type)
+            let first = rule.days.first ?? 1
+            _dayConfig = State(initialValue: String(first))
+            _dayInt = State(initialValue: rule.type == "weekly" ? 1 : first)
+        }
     }
 
     var nextPreview: String {
         guard let d = computeNextDate() else { return "--" }
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: d)
+        return SchoolCalendar.iso(d)
     }
 
     var body: some View {
@@ -33,7 +41,7 @@ struct CycleFormView: View {
                 Picker("类型", selection: $cycleType) {
                     ForEach(cycleTypes, id: \.0) { Text($0.1).tag($0.0) }
                 }
-                .onChange(of: cycleType) { _ in dayInt = 1; dayConfig = "1" }
+                .onChange(of: cycleType) { _, _ in dayInt = 1; dayConfig = "1" }
             }
             if cycleType == "weekly" {
                 Section("星期") {
@@ -54,76 +62,38 @@ struct CycleFormView: View {
                 } label: {
                     HStack { Spacer(); if isLoading { ProgressView() }; Text(cycle == nil ? "创建周期" : "保存修改"); Spacer() }
                 }
-                .disabled(name.isEmpty || isLoading)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading || effectiveRule == nil)
             }
         }
         .navigationTitle(cycle == nil ? "创建周期" : "编辑周期")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-        .onAppear {
-            if let cycle {
-                name = cycle.name ?? cycle.title ?? ""
-                if let raw = cycle.cycle, let data = raw.data(using: .utf8),
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    cycleType = json["cycle"] as? String ?? "weekly"
-                    if let config = json["config"] as? [String: Any] {
-                        let day = config["day"]
-                        if let s = day as? String { dayConfig = s; dayInt = Int(s) ?? 1 }
-                        else if let n = day as? Int { dayConfig = String(n); dayInt = n }
-                    }
-                }
-            } else {
-                name = ""; note = ""; cycleType = "weekly"; dayConfig = "1"; dayInt = 1; executeToday = false
+    }
+
+    private var effectiveRule: CycleRule? {
+        let day = cycleType == "weekly" ? dayConfig : String(dayInt)
+        if let cycle {
+            // Do not overwrite an unreadable legacy rule with form defaults.
+            guard let original = cycle.rule else { return nil }
+            if original.type == cycleType && (cycleType == "daily" || original.days.first == Int(day)) {
+                return original
             }
         }
+        return CycleRule(type: cycleType, day: day)
     }
 
     private func computeNextDate() -> Date? {
-        let today = Date()
-        let cal = Calendar.current
-        var startOfDay = cal.startOfDay(for: today)
-        if executeToday { return startOfDay }
-
-        switch cycleType {
-        case "daily":
-            return cal.date(byAdding: .day, value: 1, to: startOfDay)
-        case "weekly":
-            let target = Int(dayConfig) ?? 1
-            let current = cal.component(.weekday, from: today) - 1
-            var days = (target - current + 7) % 7
-            if days == 0 { days = 7 }
-            return cal.date(byAdding: .day, value: days, to: startOfDay)
-        case "monthly":
-            var comps = cal.dateComponents([.year, .month], from: startOfDay)
-            comps.day = dayInt
-            var d = cal.date(from: comps)!
-            if d <= today { d = cal.date(byAdding: .month, value: 1, to: d)! }
-            return cal.startOfDay(for: d)
-        case "monthly_last":
-            var comps = cal.dateComponents([.year, .month], from: startOfDay)
-            comps.day = 1
-            let firstOfMonth = cal.date(from: comps)!
-            let lastDay = cal.date(byAdding: DateComponents(month: 1, day: -1), to: firstOfMonth)!
-            var d = cal.date(byAdding: .day, value: -(dayInt - 1), to: lastDay)!
-            d = cal.startOfDay(for: d)
-            if d <= today {
-                let nextFirst = cal.date(byAdding: .month, value: 1, to: firstOfMonth)!
-                let nextLast = cal.date(byAdding: DateComponents(month: 1, day: -1), to: nextFirst)!
-                d = cal.date(byAdding: .day, value: -(dayInt - 1), to: nextLast)!
-                d = cal.startOfDay(for: d)
-            }
-            return d
-        default: return nil
-        }
+        if executeToday { return Date() }
+        if let cycle, effectiveRule == cycle.rule, let next = cycle.nextTime.flatMap(AgendaDate.day) { return next }
+        return effectiveRule?.next(after: Date())
     }
 
     private func save() {
+        guard !isLoading, let rule = effectiveRule, let next = computeNextDate() else { return }
         isLoading = true
-        let config: [String: Any] = ["day": cycleType == "weekly" ? dayConfig : String(dayInt)]
-        let configStr = (try? String(data: JSONSerialization.data(withJSONObject: config), encoding: .utf8)) ?? "{}"
-        let next = computeNextDate()
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd'T'00:00:00"
-        let nextStr = next.map { f.string(from: $0) } ?? f.string(from: Date())
+        let configStr = rule.config
+        let nextStr = !executeToday && cycle?.rule == rule && cycle?.nextTime.flatMap(AgendaDate.day) != nil
+            ? (cycle?.nextTime ?? "") : SchoolCalendar.iso(next) + "T00:00:00"
 
         Task {
             do {
@@ -133,7 +103,7 @@ struct CycleFormView: View {
                     try await APIClient.shared.createCycle(name: name, note: note, cycleType: cycleType, config: configStr, next: nextStr)
                 }
                 await MainActor.run { onSaved(); dismiss() }
-            } catch { await MainActor.run { isLoading = false } }
+            } catch { isLoading = false; OperationFeedback.failed(error) }
         }
     }
 }

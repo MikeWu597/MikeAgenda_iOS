@@ -71,7 +71,7 @@ struct SemesterFormView: View {
             }
         }
         .modifier(ScheduleEditor(title: "学期设置", canSave: !draft.name.isEmpty && draft.weekCount > 0) { confirmed in
-            try await CourseListViewModel.shared.save(draft, revision: revision, confirmTrim: confirmed)
+            try await CourseListViewModel.shared.save(draft, revision: revision, confirmation: confirmed)
         })
     }
 }
@@ -80,7 +80,7 @@ struct SemesterFormView: View {
 struct ScheduleEditor: ViewModifier {
     let title: String
     let canSave: Bool
-    let save: (Bool) async throws -> Void
+    let save: (ScheduleConfirmation?) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var saving = false
@@ -102,7 +102,7 @@ struct ScheduleEditor: ViewModifier {
                     if saving {
                         ProgressView()
                     } else {
-                        Button("保存") { submit(false) }.disabled(!canSave || outdated)
+                        Button("保存") { submit(nil) }.disabled(!canSave || outdated)
                     }
                 }
             }
@@ -111,9 +111,9 @@ struct ScheduleEditor: ViewModifier {
                    presenting: confirmation) { notice in
                 Button("取消", role: .cancel) {}
                 if notice.code == .trim {
-                    Button("移除并保存", role: .destructive) { submit(true) }
+                    Button("移除并保存", role: .destructive) { submit(notice) }
                 } else {
-                    Button("仍然保存") { submit(true) }
+                    Button("仍然保存") { submit(notice) }
                 }
             } message: { notice in
                 Text(notice.message)
@@ -125,7 +125,7 @@ struct ScheduleEditor: ViewModifier {
             }
     }
 
-    private func submit(_ confirmed: Bool) {
+    private func submit(_ confirmed: ScheduleConfirmation?) {
         guard !saving && canSave && !outdated else { return }
         saving = true
         Task {
@@ -134,7 +134,11 @@ struct ScheduleEditor: ViewModifier {
                 try await save(confirmed)
                 dismiss()
             } catch let notice as ScheduleConfirmation {
-                if notice.code == .changed {
+                if notice.code == .courseChanged {
+                    outdated = true
+                    self.error = notice.message
+                    await CourseListViewModel.shared.load()
+                } else if notice.code == .changed {
                     outdated = true
                     self.error = "学期设置已在其他地方更改。当前草稿仍可查看，请返回课表核对最新周次后重新编辑。"
                     await CourseListViewModel.shared.load()

@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import AVKit
 import AVFoundation
+import CoreImage
 import UniformTypeIdentifiers
 
 // MARK: - 水印样式参数
@@ -72,9 +73,14 @@ struct WatermarkTiledOverlay: View {
 
 struct WatermarkToolView: View {
     @State private var pickedItem: PhotosPickerItem?
-    @State private var image: UIImage?
-    @State private var videoURL: URL?
-    @State private var videoAspect: CGFloat = 16.0 / 9.0
+    private enum Media {
+        case photo(UIImage)
+        case video(PickedVideoFile, CGFloat)
+    }
+    @State private var media: Media?
+    @State private var generation = UUID()
+    @State private var loading: Task<Void, Never>?
+    @State private var exporting: Task<Void, Never>?
     @State private var previewWidth: CGFloat = 0
 
     @State private var style = WatermarkStyle()
@@ -86,8 +92,8 @@ struct WatermarkToolView: View {
     @State private var errorMessage: String?
     @State private var saveNotice: String?
 
-    private var hasMedia: Bool { image != nil || videoURL != nil }
-    private var canExport: Bool { hasMedia && style.isValid && !isExporting }
+    private var hasMedia: Bool { media != nil }
+    private var canExport: Bool { hasMedia && previewWidth > 0 && style.isValid && !isLoadingMedia && !isExporting }
 
     var body: some View {
         List {
@@ -108,15 +114,15 @@ struct WatermarkToolView: View {
                         ProgressView()
                         Spacer()
                     }
-                } else if let image {
+                } else if case .photo(let image) = media {
                     mediaPreview(aspect: image.size.width / max(image.size.height, 1)) {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFit()
                     }
-                } else if let videoURL {
+                } else if case .video(let file, let videoAspect) = media {
                     mediaPreview(aspect: videoAspect) {
-                        VideoPlayer(player: AVPlayer(url: videoURL))
+                        VideoPlayer(player: AVPlayer(url: file.url))
                     }
                 }
             }
@@ -137,7 +143,7 @@ struct WatermarkToolView: View {
 
             Section {
                 Button {
-                    Task { await exportCurrent() }
+                    exportCurrent()
                 } label: {
                     HStack(spacing: 8) {
                         Spacer()
@@ -160,8 +166,12 @@ struct WatermarkToolView: View {
         }
         .navigationTitle("水印")
         .onChange(of: pickedItem) { _, item in loadMedia(item) }
+        .onDisappear {
+            loading?.cancel()
+            exporting?.cancel()
+        }
         .sheet(item: $exportedFile) { file in
-            ActivityView(items: [file.url], isVideo: videoURL != nil) { success, error in
+            ActivityView(items: [file.url], isVideo: file.isVideo) { success, error in
                 saveNotice = success ? "已保存到相册" : (error ?? "保存到相册失败")
             }
         }
@@ -217,67 +227,83 @@ struct WatermarkToolView: View {
     // MARK: - 素材载入
 
     private func loadMedia(_ item: PhotosPickerItem?) {
-        guard let item else { return }
-        isLoadingMedia = true
-        image = nil
-        videoURL = nil
+        loading?.cancel()
+        exporting?.cancel()
+        let id = UUID()
+        generation = id
+        media = nil
+        isLoadingMedia = item != nil
+        isExporting = false
+        exportProgress = nil
         exportedFile = nil
-
-        Task {
-            defer { isLoadingMedia = false }
+        errorMessage = nil
+        guard let item else { return }
+        loading = Task {
+            defer {
+                if generation == id { isLoadingMedia = false; loading = nil }
+            }
             do {
                 if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-                    if let video = try await item.loadTransferable(type: PickedVideoFile.self) {
-                        videoURL = video.url
-                        await loadVideoAspect(video.url)
-                    } else {
-                        errorMessage = "无法读取所选视频"
-                    }
+                    let video = try await item.loadTransferable(type: PickedVideoFile.self)
+                    guard !Task.isCancelled, generation == id, pickedItem == item else { return }
+                    guard let video else { errorMessage = "无法读取所选视频"; return }
+                    let aspect = try await loadVideoAspect(video.url)
+                    guard !Task.isCancelled, generation == id, pickedItem == item else { return }
+                    media = .video(video, aspect)
                 } else {
-                    if let data = try await item.loadTransferable(type: Data.self),
-                       let img = UIImage(data: data) {
-                        image = img
-                    } else {
-                        errorMessage = "无法读取所选图片"
-                    }
+                    let data = try await item.loadTransferable(type: Data.self)
+                    guard !Task.isCancelled, generation == id, pickedItem == item else { return }
+                    guard let data, let image = UIImage(data: data) else { errorMessage = "无法读取所选图片"; return }
+                    media = .photo(image)
                 }
             } catch {
+                guard !Task.isCancelled, generation == id else { return }
                 errorMessage = error.localizedDescription
             }
         }
     }
 
-    private func loadVideoAspect(_ url: URL) async {
+    private func loadVideoAspect(_ url: URL) async throws -> CGFloat {
         let asset = AVURLAsset(url: url)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let size = try? await track.load(.naturalSize),
-              let transform = try? await track.load(.preferredTransform) else { return }
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw WatermarkExportError.noVideoTrack }
+        let size = try await track.load(.naturalSize)
+        let transform = try await track.load(.preferredTransform)
         let s = size.applying(transform)
-        let w = abs(s.width), h = abs(s.height)
-        if w > 0, h > 0 { videoAspect = w / h }
+        guard abs(s.width) > 0, abs(s.height) > 0 else { throw WatermarkExportError.noVideoTrack }
+        return abs(s.width / s.height)
     }
 
     // MARK: - 导出
 
-    private func exportCurrent() async {
+    private func exportCurrent() {
+        guard canExport, let media else { return }
+        let id = generation, width = previewWidth, watermark = style
         isExporting = true
-        defer {
-            isExporting = false
-            exportProgress = nil
-        }
-        do {
-            if let image {
-                let k = image.size.width / max(previewWidth, 1)
-                exportedFile = try ExportedMediaFile(url: exportImage(image, scale: k))
-            } else if let videoURL {
-                exportedFile = try await ExportedMediaFile(url: exportVideo(videoURL))
+        exporting = Task {
+            defer {
+                if generation == id { isExporting = false; exportProgress = nil; exporting = nil }
             }
-        } catch {
-            errorMessage = error.localizedDescription
+            do {
+                try Task.checkCancellation()
+                let url: URL
+                switch media {
+                case .photo(let image):
+                    url = try exportImage(image, scale: image.size.width / width, style: watermark)
+                case .video(let file, _):
+                    url = try await exportVideo(file.url, width: width, style: watermark, id: id)
+                }
+                guard !Task.isCancelled, generation == id else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                exportedFile = ExportedMediaFile(url: url)
+            } catch {
+                if generation == id && !Task.isCancelled { errorMessage = error.localizedDescription }
+            }
         }
     }
 
-    private func exportImage(_ image: UIImage, scale k: CGFloat) throws -> URL {
+    private func exportImage(_ image: UIImage, scale k: CGFloat, style: WatermarkStyle) throws -> URL {
         var s = style
         s.fontSize *= Double(k)
         s.spacing *= Double(k)
@@ -299,129 +325,66 @@ struct WatermarkToolView: View {
         return url
     }
 
-    private func exportVideo(_ url: URL) async throws -> URL {
+    private func exportVideo(_ url: URL, width: CGFloat, style: WatermarkStyle, id: UUID) async throws -> URL {
         let asset = AVURLAsset(url: url)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw WatermarkExportError.noVideoTrack
         }
         let naturalSize = try await videoTrack.load(.naturalSize)
         let transform = try await videoTrack.load(.preferredTransform)
-        let duration = try await asset.load(.duration)
-
+        let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
         let transformed = naturalSize.applying(transform)
         let renderSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
-        let k = renderSize.width / max(previewWidth, 1)
+        guard width > 0, renderSize.width > 0, renderSize.height > 0 else { throw WatermarkExportError.renderFailed }
+        try Task.checkCancellation()
 
-        let composition = AVMutableComposition()
-        guard let compVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            throw WatermarkExportError.exportFailed
-        }
-        try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: videoTrack, at: .zero)
-        compVideo.preferredTransform = transform
-
-        if let srcAudio = try? await asset.loadTracks(withMediaType: .audio).first,
-           let compAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            try? compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: srcAudio, at: .zero)
-        }
-
-        let parentLayer = CALayer()
-        let videoLayer = CALayer()
-        parentLayer.frame = CGRect(origin: .zero, size: renderSize)
-        videoLayer.frame = parentLayer.frame
-        parentLayer.addSublayer(videoLayer)
-        parentLayer.addSublayer(makeWatermarkLayer(size: renderSize, scale: k))
-
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: composition.duration)
-        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideo)
-        layerInstruction.setTransform(transform, at: .zero)
-        instruction.layerInstructions = [layerInstruction]
-        videoComposition.instructions = [instruction]
-        videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
-            postProcessingAsVideoLayer: videoLayer, in: parentLayer)
+        // Render the very same transparent overlay used by the preview once.
+        // Filtering the original asset keeps track timing, orientation and audio.
+        let content = WatermarkTiledOverlay(style: style)
+            .frame(width: width, height: width * renderSize.height / renderSize.width)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = renderSize.width / width
+        guard let mask = renderer.cgImage else { throw WatermarkExportError.renderFailed }
+        let overlay = CIImage(cgImage: mask)
+        let videoComposition = try await AVVideoComposition.videoComposition(
+            with: asset, applyingCIFiltersWithHandler: { request in
+                let frame = request.sourceImage
+                let position = CGAffineTransform(translationX: frame.extent.minX, y: frame.extent.minY)
+                let result = overlay.transformed(by: position).composited(over: frame)
+                request.finish(with: result.cropped(to: frame.extent), context: nil)
+            })
+        try Task.checkCancellation()
 
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("watermark_\(UUID().uuidString).mp4")
-        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
             throw WatermarkExportError.exportFailed
         }
         exporter.videoComposition = videoComposition
 
+        guard generation == id else { throw CancellationError() }
         exportProgress = 0
         let progressTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, generation == id else { return }
                 exportProgress = Double(exporter.progress)
             }
         }
         defer { progressTask.cancel() }
 
-        try await exporter.export(to: outURL, as: .mp4)
-        exportProgress = 1
-        return outURL
-    }
-
-    /// 生成铺满整个画面的平铺文字水印图层（CALayer 版本，用于视频导出）
-    private func makeWatermarkLayer(size: CGSize, scale k: CGFloat) -> CALayer {
-        let fontSize = CGFloat(style.fontSize) * k
-        let spacing = CGFloat(style.spacing) * k
-        let font = UIFont.systemFont(ofSize: fontSize, weight: .medium)
-        let text = style.trimmedText
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        let measureAttrs: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: paragraph]
-        let bounds = (text as NSString).boundingRect(
-            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: measureAttrs,
-            context: nil
-        )
-        let textSize = CGSize(width: ceil(bounds.width), height: ceil(bounds.height))
-        let stepX = textSize.width + spacing
-        let stepY = textSize.height + spacing
-        let extent = hypot(size.width, size.height) + max(stepX, stepY)
-
-        let parent = CALayer()
-        parent.frame = CGRect(origin: .zero, size: size)
-
-        let container = CALayer()
-        container.frame = CGRect(
-            x: (size.width - extent) / 2,
-            y: (size.height - extent) / 2,
-            width: extent,
-            height: extent
-        )
-        container.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(style.angle) * .pi / 180))
-        container.masksToBounds = false
-
-        var drawAttrs = measureAttrs
-        drawAttrs[.foregroundColor] = UIColor(style.color).withAlphaComponent(CGFloat(style.opacity))
-        let attributedText = NSAttributedString(string: text, attributes: drawAttrs)
-        let tileW = textSize.width + 8
-        let tileH = textSize.height + 4
-
-        var y: CGFloat = 0
-        while y <= extent {
-            var x: CGFloat = 0
-            while x <= extent {
-                let t = CATextLayer()
-                t.string = attributedText
-                t.alignmentMode = .center
-                t.isWrapped = false
-                t.contentsScale = 2
-                t.frame = CGRect(x: x - tileW / 2, y: y - tileH / 2, width: tileW, height: tileH)
-                container.addSublayer(t)
-                x += stepX
+        do {
+            try await exporter.export(to: outURL, as: .mp4)
+            try Task.checkCancellation()
+            if hasAudio, try await AVURLAsset(url: outURL).loadTracks(withMediaType: .audio).isEmpty {
+                throw WatermarkExportError.exportFailed
             }
-            y += stepY
+        } catch {
+            try? FileManager.default.removeItem(at: outURL)
+            throw error
         }
-
-        parent.addSublayer(container)
-        return parent
+        if generation == id { exportProgress = 1 }
+        return outURL
     }
 }
 
@@ -430,19 +393,21 @@ struct WatermarkToolView: View {
 struct ExportedMediaFile: Identifiable {
     let id = UUID()
     let url: URL
+    var isVideo: Bool { UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true }
 }
 
 // MARK: - 相册视频导入（复制到临时目录，避免大文件读入内存）
 
-struct PickedVideoFile: Transferable {
+nonisolated final class PickedVideoFile: Transferable, Sendable {
     let url: URL
+    private init(url: URL) { self.url = url }
+    deinit { try? FileManager.default.removeItem(at: url) }
 
     nonisolated static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { received in
             let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension
             let tmp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("wm_src_\(UUID().uuidString).\(ext)")
-            try? FileManager.default.removeItem(at: tmp)
             try FileManager.default.copyItem(at: received.file, to: tmp)
             return PickedVideoFile(url: tmp)
         }

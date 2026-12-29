@@ -20,7 +20,9 @@ final class SettingsService: ObservableObject {
         }
     }
 
-    @Published var isTeaching: Bool = false
+    @Published private(set) var isTeaching = false
+    @Published private(set) var isSavingTeaching = false
+    private var teachingRequest = 0
 
     var effectiveColorScheme: ColorScheme? {
         switch colorMode {
@@ -36,15 +38,49 @@ final class SettingsService: ObservableObject {
         refreshInterval = (raw != nil && raw! > 0) ? raw : nil
     }
 
+    func receivedTeachingStatus(_ enabled: Bool) {
+        guard !isSavingTeaching else { return }
+        teachingRequest += 1
+        isTeaching = enabled
+    }
+
     func loadTeachingStatus() async {
+        guard !isSavingTeaching else { return }
+        let request = teachingRequest
         do {
-            isTeaching = try await APIClient.shared.getTeachingStatus()
+            let value = try await APIClient.shared.getTeachingStatus()
+            guard request == teachingRequest else { return }
+            receivedTeachingStatus(value)
+            CourseListViewModel.shared.setTeaching(value)
         } catch {
-            isTeaching = false
+            OperationFeedback.failed(error)
         }
     }
 
-    func saveTeachingStatus() async throws {
-        try await APIClient.shared.setTeachingStatus(isTeaching)
+    func saveTeachingStatus(_ enabled: Bool) {
+        guard !isSavingTeaching, isTeaching != enabled else { return }
+        let previous = isTeaching
+        teachingRequest += 1
+        let request = teachingRequest
+        isSavingTeaching = true
+        isTeaching = enabled
+        Task {
+            defer { if request == teachingRequest { isSavingTeaching = false } }
+            do {
+                try await APIClient.shared.setTeachingStatus(enabled)
+                guard request == teachingRequest else { return }
+                CourseListViewModel.shared.setTeaching(enabled, forceReload: true)
+            } catch {
+                guard request == teachingRequest else { return }
+                isTeaching = previous
+                OperationFeedback.failed(error)
+            }
+        }
+    }
+
+    func clearTeaching() {
+        teachingRequest += 1
+        isSavingTeaching = false
+        isTeaching = false
     }
 }

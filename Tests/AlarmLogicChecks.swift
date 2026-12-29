@@ -35,6 +35,12 @@ import Foundation
         assert(restored.sessions[0].retryID == session.retryID)
         assert(restored.sessions[0].snoozeCount == 2 && restored.sessions[0].quietUntil == now)
         assert(normalizedWakePhrase(" 你好，世界！Hello ") == "你好世界hello")
+        var voice = WakeTaskConfiguration(kind: .phrase, target: "我起床")
+        assert(!voice.accepts(.init(text: "我起床", isFinal: false)))
+        assert(!voice.accepts(.init(text: "我起床了", isFinal: true)))
+        assert(voice.accepts(.init(text: "我起床！", isFinal: true)))
+        voice.strictPhrase = false
+        assert(voice.accepts(.init(text: "我起床了", isFinal: false)))
 
         // Old files must load after the retired enum case is removed entirely.
         var oldRoot = try JSONSerialization.jsonObject(with: JSONEncoder().encode(archive)) as! [String: Any]

@@ -15,7 +15,7 @@ struct ConnectionProfile: Equatable {
     }
 
     var isComplete: Bool {
-        !trimmedDomain.isEmpty && !trimmedUsername.isEmpty && !password.isEmpty
+        normalizedBaseURL != nil && !trimmedUsername.isEmpty && !password.isEmpty
     }
 
     var normalizedBaseURL: URL? {
@@ -28,12 +28,15 @@ struct ConnectionProfile: Equatable {
               let scheme = components.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
               let host = components.host,
-              !host.isEmpty else {
+              !host.isEmpty, components.user == nil, components.password == nil,
+              components.port.map({ (1...65535).contains($0) }) ?? true else {
             return nil
         }
 
         components.scheme = scheme
-        components.path = ""
+        var path = components.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        components.percentEncodedPath = path
         components.query = nil
         components.fragment = nil
         return components.url
@@ -59,27 +62,39 @@ enum ConnectionProfileStore {
         )
     }
 
-    static func save(_ profile: ConnectionProfile) {
-        store.setValue(profile.trimmedDomain, forKey: domainKey)
-        store.setValue(profile.trimmedUsername, forKey: usernameKey)
-
+    // Store the token last. The widget must never pair a previous account's
+    // session with the newly entered server URL.
+    static func save(_ profile: ConnectionProfile, session: String) throws {
+        guard let url = profile.normalizedBaseURL, !session.isEmpty else { throw URLError(.badURL) }
+        let previousPassword = store.secureValue(forKey: passwordKey)
+        let previousURL = store.secureValue(forKey: baseURLKey)
+        let previousToken = loadSession()
+        try store.removeSecureValue(forKey: sessionKey)
         do {
             try store.setSecureValue(profile.password, forKey: passwordKey)
+            try store.setSecureValue(url.absoluteString, forKey: baseURLKey)
+            try store.setSecureValue(session, forKey: sessionKey)
         } catch {
-            assertionFailure(error.localizedDescription)
+            // Restore a token only when both of its associated values were restored.
+            try store.restoreSecureValue(previousPassword, forKey: passwordKey)
+            try store.restoreSecureValue(previousURL, forKey: baseURLKey)
+            if let previousToken, previousURL != nil {
+                try store.setSecureValue(previousToken, forKey: sessionKey)
+            }
+            throw error
         }
+        store.setValue(profile.trimmedDomain, forKey: domainKey)
+        store.setValue(profile.trimmedUsername, forKey: usernameKey)
+        store.removeValue(forKey: signedOutKey)
+        clearWebCookies()
     }
 
-    static func clear() {
+    static func clear() throws {
+        try clearSession()
+        try store.removeSecureValue(forKey: passwordKey)
         store.removeValue(forKey: domainKey)
         store.removeValue(forKey: usernameKey)
         clearWebCookies()
-
-        do {
-            try store.removeSecureValue(forKey: passwordKey)
-        } catch {
-            assertionFailure(error.localizedDescription)
-        }
     }
 
     static func loadWebCookies() -> String {
@@ -95,35 +110,18 @@ enum ConnectionProfileStore {
     }
 
     private static let sessionKey = "mikeagenda.session"
+    private static let baseURLKey = "mikeagenda.baseURL"
+    private static let signedOutKey = "mikeagenda.signedOut"
 
     static func loadSession() -> String? {
-        store.secureValue(forKey: sessionKey)
+        guard store.value(forKey: signedOutKey) == nil else { return nil }
+        return store.secureValue(forKey: sessionKey)
     }
 
-    static func saveSession(_ token: String) {
-        do {
-            try store.setSecureValue(token, forKey: sessionKey)
-        } catch {
-            assertionFailure(error.localizedDescription)
-        }
-    }
-
-    private static let baseURLKey = "mikeagenda.baseURL"
-
-    static func saveBaseURL(_ url: String) {
-        do {
-            try store.setSecureValue(url, forKey: baseURLKey)
-        } catch {
-            assertionFailure(error.localizedDescription)
-        }
-    }
-
-    static func clearSession() {
-        do {
-            try store.removeSecureValue(forKey: sessionKey)
-        } catch {
-            assertionFailure(error.localizedDescription)
-        }
+    static func clearSession() throws {
+        store.setValue("1", forKey: signedOutKey)
+        try store.removeSecureValue(forKey: sessionKey)
+        try store.removeSecureValue(forKey: baseURLKey)
     }
 
     private static let colorModeKey = "mikeagenda.colorMode"
@@ -190,6 +188,11 @@ final class NativeStore {
         }
 
         throw NSError(domain: "NativeStore", code: Int(updateStatus), userInfo: [NSLocalizedDescriptionKey: "Unable to update secure value."])
+    }
+
+    func restoreSecureValue(_ value: String?, forKey key: String) throws {
+        if let value { try setSecureValue(value, forKey: key) }
+        else { try removeSecureValue(forKey: key) }
     }
 
     func removeSecureValue(forKey key: String) throws {

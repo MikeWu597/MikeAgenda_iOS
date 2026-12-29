@@ -98,6 +98,7 @@
         </div>
     </div>
 
+    <script src="/js/cycle_rules.js"></script>
     <script src="/vendor/vue/vue.global.prod.js"></script>
     <script src="/vendor/element-plus/index.full.js"></script>
     <script>
@@ -155,46 +156,10 @@
                 const toLocalStartOfDayIso = (d) => `${toLocalYmd(d)}T00:00:00`;
 
                 const computeNextDate = () => {
-                    let nextDate = null;
-                    const cycleType = form.cycle;
-
-                    const today = new Date();
-                    const today0 = new Date(today);
-                    today0.setHours(0, 0, 0, 0);
-
-                    if (cycleType === 'weekly') {
-                        const day = String(form.weeklyDay);
-                        const targetDay = parseInt(day, 10);
-                        let daysToAdd = (targetDay - today0.getDay() + 7) % 7;
-                        if (daysToAdd === 0) daysToAdd = 7;
-                        nextDate = new Date(today0);
-                        nextDate.setDate(today0.getDate() + daysToAdd);
-                    } else if (cycleType === 'monthly') {
-                        const targetDay = parseInt(String(form.monthlyDay), 10);
-                        nextDate = new Date(today0.getFullYear(), today0.getMonth(), targetDay);
-                        nextDate.setHours(0, 0, 0, 0);
-                        if (nextDate <= today0) nextDate.setMonth(today0.getMonth() + 1);
-                    } else if (cycleType === 'monthly_last') {
-                        const offsetFromEnd = parseInt(String(form.monthlyLastDay), 10);
-                        // 当月最后一天
-                        const lastDay = new Date(today0.getFullYear(), today0.getMonth() + 1, 0);
-                        lastDay.setHours(0, 0, 0, 0);
-                        // 倒数第 offsetFromEnd 天：lastDay - (offsetFromEnd - 1)
-                        nextDate = new Date(lastDay);
-                        nextDate.setDate(lastDay.getDate() - (offsetFromEnd - 1));
-                        if (nextDate <= today0) {
-                            const nextMonthLastDay = new Date(today0.getFullYear(), today0.getMonth() + 2, 0);
-                            nextMonthLastDay.setHours(0, 0, 0, 0);
-                            nextDate = new Date(nextMonthLastDay);
-                            nextDate.setDate(nextMonthLastDay.getDate() - (offsetFromEnd - 1));
-                        }
-                    } else if (cycleType === 'daily') {
-                        nextDate = new Date(today0);
-                        nextDate.setDate(today0.getDate() + 1);
-                    }
-
-                    if (form.executeToday) nextDate = new Date(today0);
-                    return nextDate;
+                    if (form.executeToday) return CycleRules.localDay(new Date());
+                    const day = form.cycle === 'weekly' ? form.weeklyDay :
+                        form.cycle === 'monthly' ? form.monthlyDay : form.monthlyLastDay;
+                    return CycleRules.next(form.cycle, { day });
                 };
 
                 const nextPreview = computed(() => {

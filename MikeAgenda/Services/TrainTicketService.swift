@@ -10,61 +10,66 @@ final class TrainTicketService: ObservableObject {
     private let fromStation: String
     private let toStation: String
 
-    init(from: String = "IOQ", to: String = "XJA") {
+    private let session: URLSession
+    private let cache: UserDefaults
+    private var generation = 0
+
+    init(from: String = "IOQ", to: String = "XJA", session: URLSession? = nil, cache: UserDefaults = .standard) {
         self.fromStation = from
         self.toStation = to
-    }
-
-    private let session: URLSession = {
+        self.cache = cache
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 20
-        return URLSession(configuration: config)
-    }()
+        self.session = session ?? URLSession(configuration: config)
+    }
 
     private var cookiesReady = false
     private var trainCodeMap: [String: String] = [:]
     private var trainCodeMapDate: String?
 
     func fetchTickets(for date: Date = Date()) async {
+        generation += 1
+        let request = generation
         errorMessage = nil
+        isLoading = true
+        defer { if generation == request { isLoading = false } }
+        let dateKey = TrainClock.day(date)
+        let key = "train_cache_\(fromStation)_\(toStation)_\(dateKey)"
+        let fresh = { (rows: [TrainTicket]) in
+            rows.filter { TrainClock.departure($0, on: date).map { $0 >= Date() } == true }
+        }
 
         do {
-            let df = DateFormatter()
-            df.dateFormat = "yyyy-MM-dd"
-            let dateKey = df.string(from: date)
-            let cacheKey = "train_cache_\(fromStation)_\(toStation)_\(dateKey)"
-
-            if let cached = UserDefaults.standard.data(forKey: cacheKey) {
-                if trainCodeMapDate != dateKey {
-                    Task { try? await loadTrainCodeMap(dateKey: dateKey) }
-                }
-                tickets = try parseResponse(data: cached).filter { !isDeparted($0) }
+            if let entry = cache.dictionary(forKey: key), let at = entry["saved"] as? Date,
+               (0..<60).contains(Date().timeIntervalSince(at)), let data = entry["response"] as? Data,
+               let rows = try? parseResponse(data: data) {
+                tickets = fresh(rows)
                 return
             }
-
-            isLoading = true
-            defer { isLoading = false }
-
+            // Discard invalid, expired and unversioned legacy responses before retrying.
+            cache.removeObject(forKey: key)
             if !cookiesReady {
                 try await obtainCookies()
                 cookiesReady = true
             }
-
-            if trainCodeMapDate != dateKey {
-                try? await loadTrainCodeMap(dateKey: dateKey)
-            }
-
-            tickets = try await queryTickets(date: date, cacheKey: cacheKey).filter { !isDeparted($0) }
+            if trainCodeMapDate != dateKey { try? await loadTrainCodeMap(dateKey: dateKey) }
+            try Task.checkCancellation()
+            guard request == generation else { return }
+            let data = try await queryTickets(date: date)
+            let rows = try parseResponse(data: data)
+            guard request == generation, !Task.isCancelled else { return }
+            tickets = fresh(rows)
+            cache.set(["saved": Date(), "response": data], forKey: key)
         } catch {
+            guard request == generation, !Task.isCancelled else { return }
+            cookiesReady = false
             errorMessage = error.localizedDescription
         }
     }
 
     func fetchGateInfo(trainCode: String, date: Date = Date()) async -> String? {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        let dateStr = df.string(from: date)
+        let dateStr = TrainClock.day(date)
 
         guard let url = URL(string: "https://www.12306.cn/index/otn/index12306/queryTicketCheck") else { return nil }
 
@@ -140,11 +145,8 @@ final class TrainTicketService: ObservableObject {
         trainCodeMapDate = dateKey
     }
 
-    private func queryTickets(date: Date, cacheKey: String) async throws -> [TrainTicket] {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        let dateStr = df.string(from: date)
-
+    private func queryTickets(date: Date) async throws -> Data {
+        let dateStr = TrainClock.day(date)
         var components = URLComponents(string: "https://kyfw.12306.cn/otn/leftTicket/queryX")!
         components.queryItems = [
             URLQueryItem(name: "leftTicketDTO.train_date", value: dateStr),
@@ -162,8 +164,7 @@ final class TrainTicketService: ObservableObject {
             throw TrainServiceError.queryFailed
         }
 
-        UserDefaults.standard.set(data, forKey: cacheKey)
-        return try parseResponse(data: data)
+        return data
     }
 
     private func parseResponse(data: Data) throws -> [TrainTicket] {
@@ -180,6 +181,7 @@ final class TrainTicketService: ObservableObject {
             parseTicket(from: resultStr, seatTypes: seatTypes)
         }
 
+        guard results.isEmpty || !tickets.isEmpty else { throw TrainServiceError.parseFailed }
         return tickets.filter { ticket in
             (ticket.fromStation.contains(normalizeStation(fromStation)) || ticket.fromStation == fromStation) &&
             (ticket.toStation.contains(normalizeStation(toStation)) || ticket.toStation == toStation)
@@ -203,7 +205,7 @@ final class TrainTicketService: ObservableObject {
         var priceMap: [String: Int] = [:]
 
         for (idxStr, name) in map {
-            guard let idx = Int(idxStr) else { continue }
+            guard let idx = Int(idxStr), idx >= 0 else { continue }
             if name.hasSuffix("_num") || name.contains("_num") {
                 let key = name.replacingOccurrences(of: "_num", with: "")
                 numMap[key] = idx
@@ -242,20 +244,13 @@ final class TrainTicketService: ObservableObject {
         }
     }
 
-    private func isDeparted(_ ticket: TrainTicket) -> Bool {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd HH:mm"
-        let today = df.string(from: Date()).prefix(10)
-        guard let departure = df.date(from: "\(today) \(ticket.fromTime)") else { return false }
-        return departure < Date()
-    }
-
     private func parseTicket(from raw: String, seatTypes: SeatTypeInfo) -> TrainTicket? {
         let fields = raw.components(separatedBy: "|")
         guard fields.count > 35 else { return nil }
 
         let rawTrainNo = fields[2]
-        guard !rawTrainNo.isEmpty else { return nil }
+        guard !rawTrainNo.isEmpty, !fields[3].isEmpty, Course.minutes(fields[8]) != nil,
+              Course.minutes(fields[9]) != nil else { return nil }
 
         let displayCode = trainCodeMap[rawTrainNo] ?? fields[3]
 

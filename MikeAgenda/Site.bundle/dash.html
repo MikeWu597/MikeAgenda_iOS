@@ -549,7 +549,8 @@
                 const courses = ref([]);
                 const teachingStatus = ref('0');
                 const projectParticipation = ref({});
-                const loadingAll = ref(false);
+                let activeLoad = null;
+                let lastDay = null;
 
                 let autoRefreshTimer = null;
                 const autoRefreshSeconds = ref(null);
@@ -635,7 +636,8 @@
                 const parseCycle = (cycleRow) => {
                     const parsed = safeJsonParse(cycleRow && cycleRow.cycle, {});
                     const cycleType = String(parsed && parsed.cycle ? parsed.cycle : '');
-                    const configObj = safeJsonParse(parsed && parsed.config, {});
+                    const configObj = parsed && typeof parsed.config === 'object' && parsed.config
+                        ? parsed.config : safeJsonParse(parsed && parsed.config, {});
                     return { cycleType, configObj };
                 };
 
@@ -643,9 +645,7 @@
                     if (cycleType === 'weekly') {
                         const daysOfWeek = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
                         const raw = String(configObj && configObj.day != null ? configObj.day : '');
-                        const first = raw.split(',')[0];
-                        const idx = Number(first);
-                        return `每周 ${daysOfWeek[idx] || first}`;
+                        return `每周 ${raw.split(',').map(d => daysOfWeek[Number(d)] || d).join('、')}`;
                     }
                     if (cycleType === 'monthly') return `每月第 ${configObj && configObj.day} 天`;
                     if (cycleType === 'monthly_last') return `每月倒数第 ${configObj && configObj.day} 天`;
@@ -654,7 +654,7 @@
                 };
 
                 // 加载分类
-                const loadCategories = async () => {
+                const loadCategories = async (current) => {
                     const session = getSession();
                     try {
                         const response = await fetch('/api/getCategories', {
@@ -663,16 +663,18 @@
                             body: JSON.stringify({ session })
                         });
                         const data = await response.json();
+                        if (!current()) return;
                         if (data.success) {
                             categories.value = data.categories;
                         }
                     } catch (error) {
+                        if (!current()) return;
                         console.error('Error loading categories:', error);
                     }
                 };
 
                 // 加载待办事项
-                const loadItems = async () => {
+                const loadItems = async (current) => {
                     const session = getSession();
                     try {
                         const response = await fetch('/api/getItems', {
@@ -680,6 +682,7 @@
                             headers: { 'session': session }
                         });
                         const data = await response.json();
+                        if (!current()) return;
                         if (data.success) {
                             const dateStr = formattedDate.value;
                             const extractYmd = (value) => {
@@ -776,13 +779,14 @@
                             window.location.href = '/login.html';
                         }
                     } catch (error) {
+                        if (!current()) return;
                         console.error('Error loading items:', error);
                         ElMessage.error('加载待办事项失败');
                     }
                 };
 
                 // 加载周期任务
-                const loadCycles = async () => {
+                const loadCycles = async (current) => {
                     const session = getSession();
                     try {
                         const dateStr = formattedDate.value.replace(/-/g, '');
@@ -791,11 +795,13 @@
                             headers: { 'Content-Type': 'application/json', 'session': session },
                             body: JSON.stringify({ session, date: dateStr })
                         });
+                        if (!current()) return;
                         if (response.status === 401) {
                             window.location.href = '/login.html';
                             return;
                         }
                         const data = await response.json();
+                        if (!current()) return;
                         if (data.success) {
                             const rows = Array.isArray(data.cycles) ? data.cycles : [];
                             cycles.value = rows.map((r) => {
@@ -807,12 +813,13 @@
                             });
                         }
                     } catch (error) {
+                        if (!current()) return;
                         console.error('Error loading cycles:', error);
                     }
                 };
 
                 // 加载续订提醒
-                const loadRenewals = async () => {
+                const loadRenewals = async (current) => {
                     const session = getSession();
                     try {
                         const response = await fetch('/api/getAllRenewals', {
@@ -820,11 +827,13 @@
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ session })
                         });
+                        if (!current()) return;
                         if (response.status === 401) {
                             window.location.href = '/login.html';
                             return;
                         }
                         const data = await response.json();
+                        if (!current()) return;
                         if (data.success) {
                             const all = Array.isArray(data.data) ? data.data : [];
                             const selected = formattedDate.value;
@@ -848,43 +857,52 @@
                             }
 
                             renewals.value = all.filter(r => {
-                                const expiryYmd = (r.expiry_date || '').split('T')[0];
+                                const expiryYmd = (r.expiry_date || '').slice(0, 10);
                                 const expiryDate = parseYmd(expiryYmd);
                                 if (!expiryDate) return false;
-                                const reminderDays = Number(r.reminder_days || 0);
+                                const reminderDays = Math.min(3650, Math.max(0, Number(r.reminder_days) || 0));
                                 const startDate = addDays(expiryDate, -reminderDays);
                                 return selectedDate >= startDate && selectedDate <= expiryDate;
                             });
                         }
                     } catch (error) {
+                        if (!current()) return;
                         console.error('Error loading renewals:', error);
                     }
                 };
 
                 // 加载项目
-                const loadProjects = async () => {
+                const loadProjects = async (current) => {
                     const session = getSession();
                     try {
-                        const response = await fetch('/api/getProjects', {
+                        const start = new Date(currentDate.value);
+                        start.setHours(0, 0, 0, 0);
+                        const end = new Date(start);
+                        end.setDate(end.getDate() + 1);
+                        const response = await fetch(`/api/getProjects?start=${+start / 1000}&end=${+end / 1000}`, {
                             method: 'GET',
                             headers: { 'Content-Type': 'application/json', 'session': session }
                         });
+                        if (!current()) return;
                         if (response.status === 401) {
                             window.location.href = '/login.html';
                             return;
                         }
                         const data = await response.json();
+                        if (!current()) return;
                         if (data.success) {
                             const list = Array.isArray(data.projects) ? data.projects : [];
                             projects.value = list.filter(p => p);
+                            await loadProjectParticipation(current);
                         }
                     } catch (error) {
+                        if (!current()) return;
                         console.error('Error loading projects:', error);
                     }
                 };
 
                 // 加载指定日期项目参与情况（旧版首页逻辑迁移）
-                const loadProjectParticipation = async () => {
+                const loadProjectParticipation = async (current) => {
                     const session = getSession();
                     if (!session) {
                         projectParticipation.value = {};
@@ -900,36 +918,42 @@
 
                     const pairs = await Promise.all(
                         list.map(async (project) => {
+                            if (Number.isInteger(project.participation_count)) {
+                                return [project.id, project.participation_count > 0];
+                            }
+                            // Backward compatibility with servers without a daily count.
+                            const previous = projectParticipation.value[project.id];
                             try {
                                 const response = await fetch(`/api/getProjectRecords/${project.id}`, {
                                     method: 'GET',
                                     headers: { 'Content-Type': 'application/json', 'session': session }
                                 });
                                 if (!response.ok) {
-                                    return [project.id, false];
+                                    return [project.id, previous];
                                 }
                                 const data = await response.json();
                                 if (!data || !data.success || !Array.isArray(data.records)) {
-                                    return [project.id, false];
+                                    return [project.id, previous];
                                 }
                                 const has = data.records.some((record) => {
                                     const ts = String(record.timestamp || '');
-                                    const ymd = ts.includes(' ') ? ts.split(' ')[0] : ts.split('T')[0];
+                                    const d = new Date(ts);
+                                    const ymd = Number.isFinite(d.getTime()) ? CourseSchedule.iso(d) : ts.slice(0, 10);
                                     return ymd === dateStr;
                                 });
                                 return [project.id, has];
                             } catch (error) {
                                 console.error('Error loading project records:', error);
-                                return [project.id, false];
+                                return [project.id, previous];
                             }
                         })
                     );
 
-                    projectParticipation.value = Object.fromEntries(pairs);
+                    if (current()) projectParticipation.value = Object.fromEntries(pairs);
                 };
 
                 // 获取授课状态（旧版首页逻辑迁移）
-                const loadTeachingStatus = async () => {
+                const loadTeachingStatus = async (current) => {
                     const session = getSession();
                     if (!session) {
                         teachingStatus.value = '0';
@@ -941,20 +965,22 @@
                             method: 'GET',
                             headers: { 'Content-Type': 'application/json', 'session': session }
                         });
+                        if (!current()) return;
                         if (response.status === 401) {
                             window.location.href = '/login.html';
                             return;
                         }
                         const data = await response.json();
-                        teachingStatus.value = data && data.success ? String(data.teaching ?? '0') : '0';
+                        if (!current()) return;
+                        if (data?.success) teachingStatus.value = String(data.teaching ?? '0');
                     } catch (error) {
+                        if (!current()) return;
                         console.error('Error loading teaching status:', error);
-                        teachingStatus.value = '0';
                     }
                 };
 
                 // 根据所选日期、授课周次及 Reading Week 加载课表
-                const loadCourses = async () => {
+                const loadCourses = async (current) => {
                     const session = getSession();
                     if (!session) {
                         courses.value = [];
@@ -962,7 +988,8 @@
                     }
 
                     // 先检查授课状态
-                    await loadTeachingStatus();
+                    await loadTeachingStatus(current);
+                    if (!current()) return;
                     if (teachingStatus.value !== '1') {
                         courses.value = [];
                         return;
@@ -973,45 +1000,53 @@
                             method: 'GET',
                             headers: { 'Content-Type': 'application/json', 'session': session }
                         });
+                        if (!current()) return;
                         if (response.status === 401) {
                             window.location.href = '/login.html';
                             return;
                         }
 
                         const data = await response.json();
-                        if (!data || !data.success) {
-                            courses.value = [];
-                            return;
-                        }
+                        if (!current()) return;
+                        if (!data || !data.success || !Array.isArray(data.courses)) return;
+                        if (data.teaching_enabled === false) teachingStatus.value = '0';
 
                         courses.value = CourseSchedule.onDate(data, currentDate.value);
                     } catch (error) {
+                        if (!current()) return;
                         console.error('Error loading courses:', error);
-                        courses.value = [];
                         ElMessage.error('加载课程失败');
                     }
                 };
 
                 // 加载所有数据
                 const loadAllData = async () => {
-                    if (loadingAll.value) return;
-                    loadingAll.value = true;
-
-                    await loadCategories();
-
+                    const day = formattedDate.value;
+                    const session = getSession();
+                    if (activeLoad?.day === day && activeLoad.session === session) return;
+                    const request = { day, session };
+                    activeLoad = request;
+                    const current = () => activeLoad === request && formattedDate.value === day && getSession() === session;
+                    if (day !== lastDay) {
+                        items.value = [];
+                        cycles.value = [];
+                        renewals.value = [];
+                        courses.value = [];
+                        projectParticipation.value = {};
+                        lastDay = day;
+                    }
                     try {
+                        await loadCategories(current);
+                        if (!current()) return;
                         await Promise.all([
-                            loadItems(),
-                            loadCycles(),
-                            loadRenewals(),
-                            loadProjects(),
-                            loadCourses()
+                            loadItems(current),
+                            loadCycles(current),
+                            loadRenewals(current),
+                            loadProjects(current),
+                            loadCourses(current)
                         ]);
-
-                        // 依赖 projects 已加载
-                        await loadProjectParticipation();
                     } finally {
-                        loadingAll.value = false;
+                        if (activeLoad === request) activeLoad = null;
                     }
                 };
 
@@ -1071,7 +1106,7 @@
                             if (document.visibilityState === 'visible') {
                                 // 回到前台时重读配置和其他设备修改的课表
                                 startAutoRefresh();
-                                loadCourses();
+                                loadAllData();
                             }
                         };
                         document.addEventListener('visibilitychange', onVisible);

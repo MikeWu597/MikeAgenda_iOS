@@ -5,8 +5,10 @@ struct CourseFormView: View {
     @State private var start: Date
     @State private var end: Date
     let semester: Semester?
+    private let original: Course?
 
     init(course: Course?, semester: Semester?) {
+        original = course
         self.semester = semester
         let value = course ?? Course(courseCode: "", courseName: "", courseColor: "#409eff", venue: nil,
                                      day: 1, startTime: "09:00", endTime: "10:00", isActive: true,
@@ -17,7 +19,13 @@ struct CourseFormView: View {
     }
 
     private var invalidTime: Bool { Self.hhmm(start) >= Self.hhmm(end) }
-    private var missingWeeks: Bool { draft.isActive && draft.teachingWeeks?.isEmpty == true }
+    private var missingWeeks: Bool {
+        guard draft.isActive, let semester else { return false }
+        if draft.teachingWeeks?.isEmpty == true { return true }
+        if original?.isActive == true && original?.teachingWeeks == draft.teachingWeeks { return false }
+        if let weeks = draft.teachingWeeks { return weeks.allSatisfy(semester.readingWeeks.contains) }
+        return semester.readingWeeks.count == semester.weekCount
+    }
     private var canSave: Bool {
         !draft.courseCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !draft.courseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -68,7 +76,7 @@ struct CourseFormView: View {
             course.startTime = Self.hhmm(start)
             course.endTime = Self.hhmm(end)
             course.semesterID = semester?.id
-            try await CourseListViewModel.shared.save(course, revision: semester?.revision ?? 0, allowConflict: confirmed)
+            try await CourseListViewModel.shared.save(course, revision: semester?.revision ?? 0, confirmation: confirmed)
         })
     }
 
@@ -126,14 +134,5 @@ private struct TeachingWeekPicker: View {
                 }
             }
         }
-    }
-}
-
-extension Color {
-    func toHex() -> String {
-        let uiColor = UIColor(self)
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return String(format: "#%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
     }
 }

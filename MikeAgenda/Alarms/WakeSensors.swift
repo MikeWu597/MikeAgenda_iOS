@@ -63,7 +63,8 @@ func wakeJPEG(_ image: UIImage) -> Data? {
 
 @MainActor
 final class WakeSpeechDetector: ObservableObject {
-    @Published var transcript = ""
+    @Published private(set) var result: WakeTranscription?
+    var transcript: String { result?.text ?? "" }
     @Published var message = "点击开始，再说出指定句子"
     @Published var running = false
     private let engine = AVAudioEngine()
@@ -73,7 +74,7 @@ final class WakeSpeechDetector: ObservableObject {
     private var timeout: Task<Void, Never>?
     private var generation = UUID()
     func start(locale: String) async {
-        stop(); transcript = ""
+        stop(); result = nil
         let runID = generation
         let authorization = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
@@ -101,19 +102,41 @@ final class WakeSpeechDetector: ObservableObject {
             recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor in
                     guard let self, self.generation == runID else { return }
-                    if let result { self.transcript = result.bestTranscription.formattedString }
-                    if let error { self.message = "识别结束：" + error.localizedDescription; self.stop() }
-                    else if result?.isFinal == true { self.message = "识别完成"; self.stop() }
+                    if let error { self.message = "识别结束：" + error.localizedDescription; self.stop(); return }
+                    guard let result else { return }
+                    self.result = WakeTranscription(text: result.bestTranscription.formattedString, isFinal: result.isFinal)
+                    if result.isFinal {
+                        self.message = "识别完成"
+                        self.stop()
+                    }
                 }
             }
             engine.prepare(); try engine.start(); running = true; message = "正在本机识别，请说话（最长 20 秒）"
             timeout = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
                 guard !Task.isCancelled else { return }
-                self?.stop()
+                self?.finishListening()
             }
         } catch { message = error.localizedDescription; stop() }
     }
+
+    // End microphone input but let Speech deliver its final result. Cancellation
+    // on navigation or backgrounding goes through stop() and invalidates the run.
+    func finishListening() {
+        guard running else { return }
+        running = false
+        engine.stop()
+        if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+        request?.endAudio()
+        request = nil
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.stop()
+        }
+    }
+
     func stop() {
         generation = UUID()
         timeout?.cancel(); timeout = nil

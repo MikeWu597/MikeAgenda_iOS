@@ -4,6 +4,7 @@ struct RenewalListView: View {
     @State private var renewals: [Renewal] = []
     @State private var categories: [RenewalCategory] = []
     @State private var isLoading = true
+    @State private var latest = LatestRead()
     @State private var showForm = false
 
     var body: some View {
@@ -13,8 +14,9 @@ struct RenewalListView: View {
             } else if renewals.isEmpty {
                 EmptyStateView(icon: "bell", message: "暂无续订提醒", action: { showForm = true }, actionLabel: "创建续订")
             } else {
-                ForEach(categories, id: \.id) { cat in
-                    let items = renewals.filter { $0.categoryID == cat.id }
+                ForEach(RenewalCategory.groups(renewals, categories: categories), id: \.category.id) { group in
+                    let cat = group.category
+                    let items = group.items
                     if !items.isEmpty {
                         Section(cat.name) {
                             ForEach(items) { renewal in
@@ -40,8 +42,10 @@ struct RenewalListView: View {
                                 .swipeActions(edge: .trailing) {
                                     Button(role: .destructive) {
                                         Task {
-                                            try? await APIClient.shared.deleteRenewal(id: renewal.id)
-                                            await load()
+                                            do {
+                                                try await APIClient.shared.deleteRenewal(id: renewal.id)
+                                                await load()
+                                            } catch { OperationFeedback.failed(error) }
                                         }
                                     } label: { Label("删除", systemImage: "trash") }
                                 }
@@ -56,7 +60,9 @@ struct RenewalListView: View {
             NavigationLink { RenewalCategoryListView() } label: { Image(systemName: "tag") }
             Button { showForm = true } label: { Image(systemName: "plus") }
         }
-        .task { await load() }
+        .task {
+            await OperationFeedback.initialRead(while: { isLoading }) { await load() }
+        }
         .refreshable { await load() }
         .sheet(isPresented: $showForm) {
             NavigationStack { RenewalFormView(onSaved: { Task { await load() } }) }
@@ -64,11 +70,16 @@ struct RenewalListView: View {
     }
 
     private func load() async {
-        isLoading = true
-        async let rens = APIClient.shared.getAllRenewals()
-        async let cats = APIClient.shared.getAllRenewalCategories()
-        renewals = (try? await rens) ?? []
-        categories = (try? await cats) ?? []
-        isLoading = false
+        do {
+            // A failed category fetch is not evidence that all renewals are unassigned.
+            let (rows, groups) = try await latest.value {
+                async let rows = APIClient.shared.getAllRenewals()
+                async let groups = APIClient.shared.getAllRenewalCategories()
+                return try await (rows, groups)
+            }
+            categories = groups
+            renewals = rows
+            isLoading = false
+        } catch { OperationFeedback.failed(error) }
     }
 }

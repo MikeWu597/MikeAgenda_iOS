@@ -22,7 +22,7 @@ struct ItemListView: View {
             }
             .padding(.vertical, 4)
 
-            if let selected = viewModel.selectedCategory {
+            if viewModel.selectedCategory != nil {
                 Section {
                     Button("清除分类筛选") {
                         viewModel.selectedCategory = nil
@@ -54,7 +54,7 @@ struct ItemListView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 8) {
-                    NavigationLink { CategoryListView() } label: {
+                    NavigationLink { CategoryListView { viewModel.selectedCategory = $0 } } label: {
                         Image(systemName: "tag")
                     }
                     Button { showDone = true } label: {
@@ -66,7 +66,9 @@ struct ItemListView: View {
                 }
             }
         }
-        .task { await viewModel.load() }
+        .task {
+            await OperationFeedback.initialRead(while: { viewModel.isLoading }) { await viewModel.load() }
+        }
         .refreshable { await viewModel.load() }
         .sheet(isPresented: $showCreate) {
             NavigationStack { ItemFormView(onSaved: { Task { await viewModel.load() } }) }
@@ -74,7 +76,7 @@ struct ItemListView: View {
         .sheet(item: $editItem) { item in
             NavigationStack { ItemFormView(item: item, onSaved: { Task { await viewModel.load() } }) }
         }
-        .sheet(isPresented: $showDone) {
+        .sheet(isPresented: $showDone, onDismiss: { Task { await viewModel.load() } }) {
             NavigationStack { DoneItemsView() }
         }
     }
@@ -102,8 +104,8 @@ struct ItemListView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(2)
             }
-            if let deadline = item.deadline {
-                Label(String(deadline.prefix(10)), systemImage: "alarm")
+            if let deadline = item.deadline ?? item.plannedTime {
+                Label(String(deadline.prefix(item.deadline == nil ? 16 : 10)), systemImage: "alarm")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

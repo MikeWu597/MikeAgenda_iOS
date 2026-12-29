@@ -5,7 +5,9 @@ struct DoneItemsView: View {
     @State private var items: [Item] = []
     @State private var categories: [Category] = []
     @State private var isLoading = true
+    @State private var latest = LatestRead()
     @State private var searchText = ""
+    @State private var editItem: Item?
 
     var filteredItems: [Item] {
         let sorted = items.sorted { a, b in
@@ -83,17 +85,25 @@ struct DoneItemsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { editItem = item }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task {
-                                try? await APIClient.shared.deleteItem(id: item.id)
-                                items.removeAll { $0.id == item.id }
+                                do {
+                                    try await APIClient.shared.deleteItem(id: item.id)
+                                    latest.invalidate()
+                                    items.removeAll { $0.id == item.id }
+                                } catch { OperationFeedback.failed(error) }
                             }
                         } label: { Label("删除", systemImage: "trash") }
                         Button {
                             Task {
-                                try? await APIClient.shared.markItemAsUndone(id: item.id)
-                                items.removeAll { $0.id == item.id }
+                                do {
+                                    try await APIClient.shared.markItemAsUndone(id: item.id)
+                                    latest.invalidate()
+                                    items.removeAll { $0.id == item.id }
+                                } catch { OperationFeedback.failed(error) }
                             }
                         } label: { Label("恢复", systemImage: "arrow.uturn.backward") }
                         .tint(.orange)
@@ -106,12 +116,25 @@ struct DoneItemsView: View {
             ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
         }
         .task {
-            async let its = APIClient.shared.getDoneItems()
-            async let cats = APIClient.shared.getCategories()
-            items = (try? await its) ?? []
-            categories = (try? await cats) ?? []
-            isLoading = false
+            await OperationFeedback.initialRead(while: { isLoading }) { await load() }
         }
+        .refreshable { await load() }
+        .sheet(item: $editItem) { item in
+            NavigationStack { ItemFormView(item: item, onSaved: { Task { await load() } }) }
+        }
+    }
+
+    private func load() async {
+        do {
+            let (rows, tags) = try await latest.value {
+                async let rows = APIClient.shared.getDoneItems()
+                async let tags = try? APIClient.shared.getCategories()
+                return try await (rows, tags)
+            }
+            items = rows
+            if let tags { categories = tags }
+            isLoading = false
+        } catch { OperationFeedback.failed(error) }
     }
 
     private func formatPlannedTime(_ raw: String) -> String {

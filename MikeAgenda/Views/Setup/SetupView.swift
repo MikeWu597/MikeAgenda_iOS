@@ -97,7 +97,11 @@ struct SetupView: View {
             let profile = ConnectionProfileStore.load()
             domain = profile.domain
             username = profile.username
-            password = profile.password
+            if let error = sessionService.setupError {
+                errorMessage = error
+            } else {
+                password = profile.password
+            }
         }
     }
 
@@ -134,40 +138,29 @@ struct SetupView: View {
         )
     }
 
-    private var resolvedURL: String? {
-        let raw = domain.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return nil }
-        let candidate = raw.contains("://") ? raw : "https://\(raw)"
-        guard let url = URL(string: candidate),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = url.host, !host.isEmpty else { return nil }
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.path = ""
-        components?.query = nil
-        components?.fragment = nil
-        return components?.url?.absoluteString
+    private var candidate: ConnectionProfile {
+        ConnectionProfile(domain: domain.trimmingCharacters(in: .whitespacesAndNewlines),
+                          username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                          password: password)
     }
 
-    private var isValid: Bool {
-        !domain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !password.isEmpty &&
-        resolvedURL != nil
-    }
+    private var resolvedURL: String? { candidate.normalizedBaseURL?.absoluteString }
+    private var isValid: Bool { candidate.isComplete }
 
     private func save() {
-        guard isValid else { return }
+        let profile = candidate
+        guard !isLoading, profile.isComplete, let url = profile.normalizedBaseURL else { return }
         isLoading = true
         errorMessage = nil
-
-        ConnectionProfileStore.save(ConnectionProfile(
-            domain: domain.trimmingCharacters(in: .whitespacesAndNewlines),
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-            password: password
-        ))
-        sessionService.clear()
-        sessionService.notifyProfileChanged()
-        isLoading = false
+        Task {
+            defer { isLoading = false }
+            do {
+                let token = try await APIClient.shared.login(username: profile.username, password: profile.password, serverURL: url)
+                guard candidate == profile, !Task.isCancelled else { return }
+                try sessionService.save(token, profile: profile)
+            } catch {
+                if candidate == profile { errorMessage = error.localizedDescription }
+            }
+        }
     }
 }

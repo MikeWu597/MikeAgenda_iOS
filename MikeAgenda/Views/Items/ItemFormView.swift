@@ -19,6 +19,19 @@ struct ItemFormView: View {
     init(item: Item? = nil, onSaved: @escaping () -> Void) {
         self.item = item
         self.onSaved = onSaved
+        if let item {
+            _title = State(initialValue: item.title)
+            _description = State(initialValue: item.description ?? "")
+            _selectedCategoryIDs = State(initialValue: Set(item.categoryIDs))
+            if let deadline = item.deadline.flatMap(AgendaDate.day) {
+                _deadlineDate = State(initialValue: deadline)
+                _hasDeadline = State(initialValue: true)
+            }
+            if let date = item.plannedTime.flatMap({ AgendaDate.parse($0) }) {
+                _plannedDate = State(initialValue: date)
+                _hasPlannedTime = State(initialValue: true)
+            }
+        }
     }
 
     var body: some View {
@@ -110,32 +123,20 @@ struct ItemFormView: View {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
         }
         .task {
-            categories = (try? await APIClient.shared.getCategories()) ?? []
-            if let item {
-                title = item.title
-                description = item.description ?? ""
-                if let dl = item.deadline, let d = parseDate(dl) {
-                    hasDeadline = true
-                    deadlineDate = d
-                }
-                if let pt = item.plannedTime, let d = parseDate(pt) {
-                    hasPlannedTime = true
-                    plannedDate = d
-                }
-                selectedCategoryIDs = Set(item.categoryIDs)
-            } else {
-                title = ""; description = ""; hasDeadline = false; hasPlannedTime = false
-                selectedCategoryIDs = []
-            }
+            do {
+                categories = try await APIClient.shared.getCategories()
+                selectedCategoryIDs.formIntersection(categories.map { String($0.id) })
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
     private func save() {
         isLoading = true
         errorMessage = nil
-        let cats = Array(selectedCategoryIDs)
-        let dl = hasDeadline ? formatDate(deadlineDate) : nil
-        let pt = hasPlannedTime ? formatDateTime(plannedDate) : nil
+        let previous = item?.categoryIDs ?? []
+        let cats = previous.filter(selectedCategoryIDs.contains) + selectedCategoryIDs.subtracting(previous).sorted()
+        let dl = AgendaDate.edited(item?.deadline, selection: hasDeadline ? deadlineDate : nil, includeTime: false)
+        let pt = AgendaDate.edited(item?.plannedTime, selection: hasPlannedTime ? plannedDate : nil, includeTime: true)
 
         Task {
             do {
@@ -168,28 +169,5 @@ struct ItemFormView: View {
                 }
             }
         }
-    }
-
-    private func formatDate(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: d)
-    }
-
-    private func formatDateTime(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return f.string(from: d)
-    }
-
-    private func parseDate(_ s: String) -> Date? {
-        let fmts = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"]
-        for fmt in fmts {
-            let f = DateFormatter()
-            f.dateFormat = fmt
-            if let d = f.date(from: s) { return d }
-            if let d = f.date(from: String(s.prefix(fmt.count))) { return d }
-        }
-        return nil
     }
 }

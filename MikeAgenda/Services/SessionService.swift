@@ -7,6 +7,7 @@ final class SessionService: ObservableObject {
     @Published var session: String?
     @Published var isAuthenticated = false
     @Published var profileVersion = 0
+    @Published var setupError: String?
 
     private init() {
         session = ConnectionProfileStore.loadSession()
@@ -16,24 +17,26 @@ final class SessionService: ObservableObject {
         }
     }
 
-    func save(_ token: String) {
+    func save(_ token: String, profile: ConnectionProfile) throws {
+        try ConnectionProfileStore.save(profile, session: token)
+        CourseListViewModel.shared.clear()
+        setupError = nil
         session = token
+        profileVersion += 1
         isAuthenticated = true
-        ConnectionProfileStore.saveSession(token)
-        if let url = ConnectionProfileStore.load().normalizedBaseURL?.absoluteString {
-            ConnectionProfileStore.saveBaseURL(url)
-        }
     }
 
-    func clear() {
+    func clear(removeProfile: Bool = false) {
         session = nil
         isAuthenticated = false
-        ConnectionProfileStore.clearSession()
+        do {
+            if removeProfile { try ConnectionProfileStore.clear() }
+            else { try ConnectionProfileStore.clearSession() }
+        } catch {
+            OperationFeedback.failed(error)
+        }
         ConnectionProfileStore.clearWebCookies()
         CourseListViewModel.shared.clear()
-    }
-
-    func notifyProfileChanged() {
         profileVersion += 1
     }
 }

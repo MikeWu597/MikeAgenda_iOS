@@ -3,9 +3,13 @@ import SwiftUI
 struct ProjectDetailView: View {
     let project: Project
 
-    @State private var records: [ProjectRecord] = []
+    @State private var counts: [String: Int] = [:]
     @State private var isLoading = true
+    @State private var latest = LatestRead()
+    @State private var refreshID = UUID()
     @State private var isParticipating = false
+    @State private var isSaving = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         List {
@@ -21,54 +25,71 @@ struct ProjectDetailView: View {
                 } label: {
                     Label(isParticipating ? "今日已打卡" : "今日打卡", systemImage: isParticipating ? "checkmark.circle.fill" : "hand.tap")
                 }
-                .disabled(isParticipating)
+                .disabled(isLoading || isSaving)
             }
 
             Section("活动日历") {
-                CalendarHeatmap(records: records, color: Color(hex: project.color))
+                CalendarHeatmap(counts: counts, color: Color(hex: project.color))
                     .frame(minHeight: 300)
             }
         }
         .navigationTitle("项目详情")
-        .task { await load() }
+        .task(id: refreshID) {
+            await OperationFeedback.initialRead(while: { isLoading }) { await load() }
+        }
+        .refreshable {
+            await load()
+            if isLoading && !Task.isCancelled { refreshID = UUID() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            refreshID = UUID()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !isSaving { refreshID = UUID() }
+        }
     }
 
     private func load() async {
         isLoading = true
-        records = (try? await APIClient.shared.getProjectRecords(projectID: project.id)) ?? []
-
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        let today = f.string(from: Date())
-        isParticipating = records.contains { $0.timestamp.prefix(10) == today }
-        isLoading = false
+        do {
+            let records = try await latest.value { try await APIClient.shared.getProjectRecords(projectID: project.id) }
+            counts = ProjectRecord.counts(records)
+            isParticipating = counts[SchoolCalendar.iso(Date())] != nil
+            isLoading = false
+        } catch { OperationFeedback.failed(error) }
     }
 
     private func participate() {
+        guard !isLoading, !isSaving else { return }
+        isSaving = true
         Task {
-            try? await APIClient.shared.participateInProject(projectID: project.id)
-            await load()
+            defer { isSaving = false }
+            do {
+                try await APIClient.shared.participateInProject(projectID: project.id)
+                isLoading = true
+                refreshID = UUID()
+            } catch { OperationFeedback.failed(error) }
         }
     }
 }
 
 struct CalendarHeatmap: View {
-    let records: [ProjectRecord]
+    let counts: [String: Int]
     let color: Color
 
-    private let calendar = Calendar.current
+    private let calendar = SchoolCalendar.calendar
 
     var body: some View {
-        let dates = last12Months()
+        let dates = recentMonths()
         VStack(spacing: 12) {
             ForEach(dates, id: \.self) { monthStart in
-                MonthGrid(month: monthStart, records: records, accent: color)
+                MonthGrid(month: monthStart, counts: counts, accent: color)
             }
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func last12Months() -> [Date] {
+    private func recentMonths() -> [Date] {
         let now = Date()
         return (0..<3).compactMap { calendar.date(byAdding: .month, value: -$0, to: now) }
             .map { calendar.date(from: calendar.dateComponents([.year, .month], from: $0))! }
@@ -77,14 +98,14 @@ struct CalendarHeatmap: View {
 
 struct MonthGrid: View {
     let month: Date
-    let records: [ProjectRecord]
+    let counts: [String: Int]
     let accent: Color
 
-    private let calendar = Calendar.current
+    private let calendar = SchoolCalendar.calendar
 
     var body: some View {
         let days = daysInMonth()
-        let recordDates = Set(records.compactMap { dateFromRecord($0) })
+        let peak = max(1, counts.values.max() ?? 1)
 
         VStack(spacing: 2) {
             Text(monthLabel)
@@ -108,10 +129,10 @@ struct MonthGrid: View {
                 }
 
                 ForEach(days, id: \.self) { day in
-                    let dayStr = formattedDate(day)
-                    let hasRecord = recordDates.contains(dayStr)
+                    let count = counts[SchoolCalendar.iso(day)] ?? 0
+                    let intensity = 0.35 + 0.65 * Double(count) / Double(peak)
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(hasRecord ? accent : Color.secondary.opacity(0.15))
+                        .fill(count > 0 ? accent.opacity(intensity) : Color.secondary.opacity(0.15))
                         .frame(width: 16, height: 16)
                 }
             }
@@ -127,15 +148,5 @@ struct MonthGrid: View {
     private func daysInMonth() -> [Date] {
         guard let range = calendar.range(of: .day, in: .month, for: month) else { return [] }
         return range.compactMap { calendar.date(bySetting: .day, value: $0, of: month) }
-    }
-
-    private func dateFromRecord(_ record: ProjectRecord) -> String {
-        String(record.timestamp.prefix(10))
-    }
-
-    private func formattedDate(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: date)
     }
 }

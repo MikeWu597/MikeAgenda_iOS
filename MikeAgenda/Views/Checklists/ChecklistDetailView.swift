@@ -1,19 +1,21 @@
 import SwiftUI
 
 struct ChecklistDetailView: View {
-    let checklist: [String: Any]
+    let checklist: Checklist
     let onUpdate: () -> Void
 
-    @State private var items: [[String: Any]] = []
-    @State private var editItems: [String] = []
+    @State private var items: [ChecklistItem] = []
+    @State private var editItems: [ChecklistItem] = []
+    @State private var isSaving = false
     @State private var isLoading = true
+    @State private var latest = LatestRead()
     @State private var isEditing = false
     @State private var showAdd = false
     @State private var newItemContent = ""
     @State private var showCompletedAlert = false
 
     var allChecked: Bool {
-        !items.isEmpty && items.allSatisfy { ($0["checked"] as? Bool) == true }
+        !items.isEmpty && items.allSatisfy(\.checked)
     }
 
     var body: some View {
@@ -21,13 +23,13 @@ struct ChecklistDetailView: View {
             if isLoading {
                 HStack { Spacer(); ProgressView(); Spacer() }
             } else if items.isEmpty && !isEditing {
-                EmptyStateView(icon: "checklist", message: "暂无项目", action: { isEditing = true }, actionLabel: "编辑清单")
+                EmptyStateView(icon: "checklist", message: "暂无项目", action: { startEditing() }, actionLabel: "编辑清单")
             } else if isEditing {
                 ForEach(editItems.indices, id: \.self) { i in
                     HStack {
                         Image(systemName: "line.3.horizontal")
                             .foregroundColor(.secondary)
-                        TextField("项目内容", text: $editItems[i])
+                        TextField("项目内容", text: $editItems[i].name)
                     }
                 }
                 .onDelete { idx in editItems.remove(atOffsets: idx) }
@@ -41,31 +43,35 @@ struct ChecklistDetailView: View {
                     let item = items[i]
                     HStack {
                         Button { toggleItem(at: i) } label: {
-                            Image(systemName: (item["checked"] as? Bool) == true ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle((item["checked"] as? Bool) == true ? .green : .secondary)
+                            Image(systemName: item.checked ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(item.checked ? .green : .secondary)
                                 .font(.title3)
                         }
                         .buttonStyle(.plain)
-                        Text(item["name"] as? String ?? "")
-                            .strikethrough((item["checked"] as? Bool) == true)
-                            .foregroundColor((item["checked"] as? Bool) == true ? .secondary : .primary)
+                        Text(item.name)
+                            .strikethrough(item.checked)
+                            .foregroundColor(item.checked ? .secondary : .primary)
                     }
                 }
             }
         }
-        .navigationTitle(checklist["name"] as? String ?? "清单详情")
+        .disabled(isSaving)
+        .navigationTitle(checklist.name)
         .toolbar {
             if isEditing {
-                Button("保存") { saveEdits() }
+                Button("保存") { saveEdits() }.disabled(isSaving || editItems.contains { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             } else {
-                Button("编辑") { startEditing() }
+                Button("编辑") { startEditing() }.disabled(isLoading || isSaving)
             }
         }
-        .task { await refresh() }
+        .task {
+            await OperationFeedback.initialRead(while: { isLoading }) { await refresh() }
+        }
+        .refreshable { await refresh() }
         .alert("添加项目", isPresented: $showAdd) {
             TextField("内容", text: $newItemContent)
             Button("取消", role: .cancel) { newItemContent = "" }
-            Button("添加") { editItems.append(newItemContent); newItemContent = "" }
+            Button("添加") { editItems.append(ChecklistItem(name: newItemContent)); newItemContent = "" }
         }
         .alert("已完成", isPresented: $showCompletedAlert) {
             Button("清空勾选") { clearAllChecks() }
@@ -79,55 +85,59 @@ struct ChecklistDetailView: View {
     }
 
     private func refresh() async {
-        let id = (checklist["id"] as? Int) ?? Int(checklist["id"] as? String ?? "") ?? 0
-        if let data = try? await APIClient.shared.getChecklist(id: id),
-           let cl = data["checklist"] as? [String: Any] {
-            items = cl["items"] as? [[String: Any]] ?? []
-        }
-        isLoading = false
-        onUpdate()
+        guard !isEditing, !isSaving else { return }
+        do {
+            let details = try await latest.value { try await APIClient.shared.getChecklist(id: checklist.id) }
+            guard !isEditing, !isSaving, let loaded = details.items else { return }
+            items = loaded
+            isLoading = false
+        } catch { OperationFeedback.failed(error) }
     }
 
     private func toggleItem(at index: Int) {
-        let item = items[index]
-        let checked = (item["checked"] as? Bool) == true
-        let id = (item["id"] as? Int) ?? Int(item["id"] as? String ?? "") ?? 0
+        guard !isSaving, items.indices.contains(index), let id = items[index].id else { return }
+        latest.invalidate()
+        isSaving = true
         Task {
-            try? await APIClient.shared.updateChecklistItemStatus(id: id, checked: !checked)
-            await refresh()
+            defer { isSaving = false }
+            do {
+                try await APIClient.shared.updateChecklistItemStatus(id: id, checked: !items[index].checked)
+                items[index].checked.toggle()
+                onUpdate()
+            } catch { OperationFeedback.failed(error) }
         }
     }
 
     private func clearAllChecks() {
-        Task {
-            for item in items {
-                let id = (item["id"] as? Int) ?? Int(item["id"] as? String ?? "") ?? 0
-                try? await APIClient.shared.updateChecklistItemStatus(id: id, checked: false)
-            }
-            await refresh()
-        }
+        var cleared = items
+        for i in cleared.indices { cleared[i].checked = false }
+        save(cleared)
     }
 
     private func startEditing() {
-        editItems = items.map { $0["name"] as? String ?? "" }
+        guard !isLoading, !isSaving else { return }
+        latest.invalidate()
+        editItems = items
         isEditing = true
     }
 
-    private func saveEdits() {
-        let clID = (checklist["id"] as? Int) ?? Int(checklist["id"] as? String ?? "") ?? 0
-        guard clID > 0 else { return }
+    private func saveEdits() { save(editItems) }
+
+    private func save(_ changes: [ChecklistItem]) {
+        guard !isLoading, !isSaving else { return }
+        guard changes != items else { isEditing = false; return }
+        latest.invalidate()
+        isSaving = true
         Task {
-            APIClient.shared.suppressUnauthorized = true
-            for item in items {
-                let id = (item["id"] as? Int) ?? Int(item["id"] as? String ?? "") ?? 0
-                try? await APIClient.shared.deleteChecklistItem(id: id)
-            }
-            for name in editItems where !name.isEmpty {
-                try? await APIClient.shared.createChecklistItem(checklistID: clID, name: name)
-            }
-            APIClient.shared.suppressUnauthorized = false
-            isEditing = false
-            await refresh()
+            defer { isSaving = false }
+            do {
+                let saved = try await APIClient.shared.saveChecklistItems(
+                    id: checklist.id, original: items, items: changes)
+                guard let result = saved.items else { throw APIError.invalidResponse }
+                items = result
+                isEditing = false
+                onUpdate()
+            } catch { OperationFeedback.failed(error) }
         }
     }
 }

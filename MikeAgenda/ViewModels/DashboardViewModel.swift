@@ -4,144 +4,121 @@ import Combine
 @MainActor
 final class DashboardViewModel: ObservableObject {
     @Published var selectedDate = Date()
-    @Published var items: [Item] = []
-    @Published var cycles: [Cycle] = []
-    @Published var renewals: [Renewal] = []
-    @Published var projects: [Project] = []
-    @Published var categories: [Category] = []
-    @Published var teachingStatus = false
-    @Published var projectParticipation: [Int: Bool] = [:]
-    @Published var isLoading = false
+    @Published private(set) var items: [Item] = []
+    @Published private(set) var renewals: [Renewal] = []
+    @Published private(set) var projects: [Project] = []
+    @Published private(set) var categories: [Category] = []
+    @Published private(set) var isLoading = true
+    @Published private(set) var hasItems = false
 
+    @Published private var dailyCycles: [Cycle] = []
+    @Published private var dailyParticipation: [Int: Bool] = [:]
+    private var cyclesDay = ""
+    private var participationDay = ""
+    private var observedToday = Date()
+    private var generation = 0
+    private var refreshing = false
+    private var retry: Task<Void, Never>?
+    private var retryDelay = 4
     private var refreshTimer: Timer?
     private let settings = SettingsService.shared
 
-    var sortedItems: [Item] {
-        items.sorted { a, b in
-            let aDeadline = a.deadline ?? "9999"
-            let bDeadline = b.deadline ?? "9999"
-            if aDeadline != bDeadline { return aDeadline < bDeadline }
-            return a.title < b.title
+    var day: String { SchoolCalendar.iso(selectedDate) }
+    var cycles: [Cycle] { cyclesDay == day ? dailyCycles : [] }
+    var projectParticipation: [Int: Bool] { participationDay == day ? dailyParticipation : [:] }
+    var sortedItems: [Item] { Item.forDashboard(items, on: selectedDate) }
+    var filteredRenewals: [Renewal] { renewals.filter { $0.isDue(on: selectedDate) } }
+
+    func advanceDayIfNeeded(now: Date = Date()) {
+        let cal = SchoolCalendar.calendar
+        if cal.isDate(selectedDate, inSameDayAs: observedToday) && !cal.isDate(now, inSameDayAs: observedToday) {
+            selectedDate = now
         }
+        observedToday = now
     }
 
-    var formattedCycles: [Cycle] {
-        cycles.map { cycle in
-            var c = cycle
-            c.cycle = formatCycleDescription(cycle.cycle)
-            return c
+    func loadAll() async {
+        retry?.cancel()
+        retry = nil
+        generation += 1
+        let request = generation
+        let date = selectedDate
+        let key = SchoolCalendar.iso(date)
+        refreshing = true
+        defer { if generation == request { refreshing = false } }
+
+        async let cats = try? APIClient.shared.getCategories()
+        async let its = try? APIClient.shared.getItems()
+        async let cycs = try? APIClient.shared.getTodayCycles(date: key.replacingOccurrences(of: "-", with: ""))
+        async let rens = try? APIClient.shared.getAllRenewals()
+        async let projs = try? APIClient.shared.getProjects(on: date)
+        async let schedule: Void = CourseListViewModel.shared.load()
+        let (categoryRows, itemRows, cycleRows, renewalRows, projectRows) =
+            await (cats, its, cycs, rens, projs)
+        await schedule
+        guard request == generation, key == day, !Task.isCancelled else { return }
+
+        // Empty responses are authoritative. Failed reads keep the last snapshot for this day.
+        if let categoryRows { categories = categoryRows }
+        if let itemRows { items = itemRows; hasItems = true }
+        if let cycleRows { cyclesDay = key; dailyCycles = cycleRows }
+        if let renewalRows { renewals = renewalRows }
+        if let projectRows { projects = projectRows }
+        isLoading = !hasItems && projectRows == nil && renewalRows == nil && cycleRows == nil
+        var failed = categoryRows == nil || itemRows == nil || cycleRows == nil ||
+            renewalRows == nil || projectRows == nil || CourseListViewModel.shared.loadError != nil
+        if let projectRows {
+            var flags = [Int: Bool]()
+            for project in projectRows {
+                if let count = project.participationCount {
+                    flags[project.id] = count > 0
+                } else {
+                    // Older servers do not include per-day counts.
+                    guard request == generation, !Task.isCancelled else { return }
+                    if let records = try? await APIClient.shared.getProjectRecords(projectID: project.id) {
+                        flags[project.id] = records.contains { $0.localDay == key }
+                    } else {
+                        flags[project.id] = projectParticipation[project.id]
+                        failed = true
+                    }
+                }
+            }
+            guard request == generation, key == day, !Task.isCancelled else { return }
+            participationDay = key
+            dailyParticipation = flags
         }
-    }
-
-    var filteredRenewals: [Renewal] {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let selected = formatter.string(from: selectedDate)
-
-        return renewals.filter { renewal in
-            guard let expiry = renewal.expiryDate?.prefix(10).description,
-                  let expiryDate = formatter.date(from: expiry),
-                  let selectedDate = formatter.date(from: selected) else { return false }
-            let reminderDays = renewal.reminderDays ?? 0
-            let startDate = Calendar.current.date(byAdding: .day, value: -reminderDays, to: expiryDate) ?? expiryDate
-            return selectedDate >= startDate && selectedDate <= expiryDate
-        }
-    }
-
-    func loadAll() {
-        isLoading = true
-        Task {
-            async let cats = try? APIClient.shared.getCategories()
-            async let its = try? APIClient.shared.getItems()
-            async let cycs = try? APIClient.shared.getTodayCycles(date: dateString)
-            async let rens = try? APIClient.shared.getAllRenewals()
-            async let projs = try? APIClient.shared.getProjects()
-            async let schedule: Void = CourseListViewModel.shared.load()
-            async let teach = try? APIClient.shared.getTeachingStatus()
-
-            categories = (await cats) ?? []
-            items = (await its) ?? []
-            cycles = (await cycs) ?? []
-            renewals = (await rens) ?? []
-            projects = (await projs) ?? []
-            await schedule
-            teachingStatus = (await teach) ?? false
-
-            // Load project participation
-            await loadProjectParticipation()
-
-            isLoading = false
+        if failed {
+            let delay = retryDelay
+            retryDelay = min(60, retryDelay * 2)
+            retry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, request == generation, key == day, !refreshing else { return }
+                retry = nil
+                await loadAll()
+            }
+        } else {
+            retryDelay = 4
         }
     }
 
     func startAutoRefresh() {
-        stopAutoRefresh()
+        refreshTimer?.invalidate()
         guard let interval = settings.refreshInterval, interval > 0 else { return }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(interval), repeats: true) { [weak self] _ in
-            guard let self else { return }
             Task { @MainActor in
-                self.loadAll()
+                guard let self, !self.refreshing else { return }
+                self.advanceDayIfNeeded()
+                await self.loadAll()
             }
         }
     }
 
     func stopAutoRefresh() {
+        generation += 1
+        refreshing = false
+        retry?.cancel()
+        retry = nil
         refreshTimer?.invalidate()
         refreshTimer = nil
-    }
-
-    private var dateString: String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd"
-        return f.string(from: selectedDate)
-    }
-
-    private func loadProjectParticipation() async {
-        var result: [Int: Bool] = [:]
-        let dateString = formattedYMD
-
-        for project in projects {
-            guard let records = try? await APIClient.shared.getProjectRecords(projectID: project.id) else {
-                result[project.id] = false
-                continue
-            }
-            let has = records.contains { record in
-                let ts = record.timestamp.prefix(10)
-                return String(ts) == dateString
-            }
-            result[project.id] = has
-        }
-        projectParticipation = result
-    }
-
-    private var formattedYMD: String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: selectedDate)
-    }
-
-    private func formatCycleDescription(_ raw: String?) -> String {
-        guard let raw, let data = raw.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let cycleType = json["cycle"] as? String,
-              let config = json["config"] as? [String: Any] else { return "" }
-
-        switch cycleType {
-        case "weekly":
-            let days = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
-            if let day = config["day"] as? Int { return "每周 \(days[day])" }
-            if let dayStr = config["day"] as? String, let day = Int(dayStr) { return "每周 \(days[day])" }
-            return "每周"
-        case "monthly":
-            if let day = config["day"] as? Int { return "每月第 \(day) 天" }
-            return "每月"
-        case "monthly_last":
-            if let day = config["day"] as? Int { return "每月倒数第 \(day) 天" }
-            return "每月倒数"
-        case "daily":
-            return "每天"
-        default:
-            return ""
-        }
     }
 }

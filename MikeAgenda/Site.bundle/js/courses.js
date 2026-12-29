@@ -17,6 +17,7 @@ async function scheduleRequest(action, body) {
     if (!response.ok || !data.success) {
         const error = new Error(data.message || '课表操作失败');
         error.code = data.code;
+        error.confirmation_id = data.confirmation_id;
         throw error;
     }
     return data;
@@ -59,7 +60,7 @@ Vue.createApp({
         return {
             cal: CourseSchedule, schedule: null, selectedWeek: null, view: 'week',
             today: CourseSchedule.iso(new Date()), hour: 86, touch: null, timer: null,
-            dialog: false, editingTerm: false, form: {}, saving: false, loading: false, outdated: false
+            dialog: false, editingTerm: false, form: {}, saving: false, loading: false, outdated: false, staleCourse: null
         };
     },
     computed: {
@@ -93,9 +94,16 @@ Vue.createApp({
         reading() { return this.form.reading_weeks.filter(n => n <= this.preview.week_count); },
         effective() { return (this.form.teaching_weeks ?? this.weeks).filter(n => !this.cal.isBreak(this.term, n)); },
         invalidTime() { return this.form.start_time >= this.form.end_time; },
-        missingWeeks() { return this.form.is_active && this.form.teaching_weeks?.length === 0; },
+        missingWeeks() {
+            if (!this.form.is_active || this.editingTerm || !this.term) return false;
+            if (this.form.teaching_weeks?.length === 0) return true;
+            const original = this.schedule.courses.find(c => c.id === this.form.id);
+            if (Number(original?.is_active) &&
+                JSON.stringify(original.teaching_weeks) === JSON.stringify(this.form.teaching_weeks)) return false;
+            return this.effective.length === 0;
+        },
         canSave() {
-            if (this.outdated) return false;
+            if (this.outdated || this.staleCourse) return false;
             if (this.editingTerm) return Boolean(this.preview && this.form.name.trim());
             return Boolean(this.form.course_code?.trim() && this.form.course_name?.trim() &&
                 this.form.start_time && this.form.end_time && !this.invalidTime && !this.missingWeeks);
@@ -103,9 +111,18 @@ Vue.createApp({
     },
     methods: {
         goBack() { window.location.href = '/dash.html'; },
+        editError(error) {
+            if (error?.code === 'SEMESTER_CHANGED') {
+                this.outdated = true;
+                return;
+            }
+            if (error?.code === 'COURSE_CHANGED') this.staleCourse = error;
+            if (error instanceof Error) ElMessage.error(error.message);
+        },
         editorClosed() {
-            if (this.outdated) {
+            if (this.outdated || this.staleCourse) {
                 this.outdated = false;
+                this.staleCourse = null;
                 this.reload();
             }
         },
@@ -146,7 +163,7 @@ Vue.createApp({
         openCourse(course) {
             this.editingTerm = false;
             this.form = {
-                id: course?.id, course_code: course?.course_code || '', course_name: course?.course_name || '',
+                id: course?.id, course_revision: course?.course_revision, course_code: course?.course_code || '', course_name: course?.course_name || '',
                 course_color: course?.course_color || '#409eff', venue: course?.venue || '',
                 instructor_name: course?.instructor_name || '', day: Number(course?.day ?? 1),
                 start_time: course?.start_time || '09:00', end_time: course?.end_time || '10:00',
@@ -191,7 +208,7 @@ Vue.createApp({
                     type: 'warning', confirmButtonText: trim ? '移除并保存' : '仍然保存', cancelButtonText: '取消'
                 });
                 const permission = trim ? 'confirm_trim' : 'allow_conflict';
-                result = await scheduleRequest(action, { ...body, [permission]: true });
+                result = await scheduleRequest(action, { ...body, [permission]: true, confirmation_id: error.confirmation_id });
             }
             this.dialog = false;
             this.apply(result.courses ? result : await scheduleRequest('getCourses'));
@@ -213,22 +230,24 @@ Vue.createApp({
                     });
                 }
             } catch (error) {
-                if (error.code === 'SEMESTER_CHANGED') this.outdated = true;
-                else if (error instanceof Error) ElMessage.error(error.message);
+                this.editError(error);
             } finally {
                 this.saving = false;
             }
         },
         async remove() {
             if (this.saving || !this.form.id) return;
+            if (this.staleCourse) return this.editError(this.staleCourse);
             this.saving = true;
             try {
                 await ElMessageBox.confirm(`将删除“${this.form.course_name}”的所有授课周次。`, '删除课程？', {
                     type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
                 });
-                await this.persist('deleteCourse', { id: this.form.id });
+                await this.persist('deleteCourse', {
+                    id: this.form.id, course_revision: this.form.course_revision, semester_revision: this.term?.revision ?? 0
+                });
             } catch (error) {
-                if (error instanceof Error) ElMessage.error(error.message);
+                this.editError(error);
             } finally {
                 this.saving = false;
             }

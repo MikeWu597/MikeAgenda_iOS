@@ -4,19 +4,21 @@ struct Project: Identifiable, Codable, Equatable {
     let id: Int
     var name: String
     var color: String
-    var createdAt: String?
+    var description: String?
+    var participationCount: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, color
-        case createdAt = "created_at"
+        case id, name, color, description
+        case participationCount = "participation_count"
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = (try? container.decode(Int.self, forKey: .id)) ?? Int((try? container.decode(String.self, forKey: .id)) ?? "") ?? 0
+        id = try container.identifier(.id)
         name = try container.decode(String.self, forKey: .name)
-        color = try container.decode(String.self, forKey: .color)
-        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+        color = (try? container.decode(String.self, forKey: .color)) ?? "#409eff"
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+        participationCount = container.integer(.participationCount)
     }
 }
 
@@ -24,6 +26,13 @@ struct ProjectRecord: Identifiable, Codable, Equatable {
     let id: Int
     var projectID: Int
     var timestamp: String
+    var localDay: String? { AgendaDate.parse(timestamp).map(SchoolCalendar.iso) }
+
+    static func counts(_ records: [ProjectRecord]) -> [String: Int] {
+        records.reduce(into: [:]) { result, record in
+            if let day = record.localDay { result[day, default: 0] += 1 }
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -33,8 +42,8 @@ struct ProjectRecord: Identifiable, Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = (try? container.decode(Int.self, forKey: .id)) ?? Int((try? container.decode(String.self, forKey: .id)) ?? "") ?? 0
-        projectID = (try? container.decode(Int.self, forKey: .projectID)) ?? Int((try? container.decode(String.self, forKey: .projectID)) ?? "") ?? 0
+        id = try container.identifier(.id)
+        projectID = try container.identifier(.projectID)
         timestamp = try container.decode(String.self, forKey: .timestamp)
     }
 }

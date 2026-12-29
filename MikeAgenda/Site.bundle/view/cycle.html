@@ -143,6 +143,7 @@
         </div>
     </div>
 
+    <script src="/js/cycle_rules.js"></script>
     <script src="/vendor/vue/vue.global.prod.js"></script>
     <script src="/vendor/element-plus/index.full.js"></script>
     <script>
@@ -195,7 +196,7 @@
                     try {
                         const parsed = JSON.parse(cycleRow.cycle || '{}');
                         const cycleType = parsed.cycle || '';
-                        const configObj = parsed.config ? JSON.parse(parsed.config) : {};
+                        const configObj = CycleRules.config(parsed.config);
                         return { cycleType, configObj };
                     } catch {
                         return { cycleType: '', configObj: {} };
@@ -206,9 +207,7 @@
                     if (cycleType === 'weekly') {
                         const daysOfWeek = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
                         const raw = String(configObj.day ?? '');
-                        const first = raw.split(',')[0];
-                        const idx = Number(first);
-                        return `每周 ${daysOfWeek[idx] || first}`;
+                        return `每周 ${raw.split(',').map(d => daysOfWeek[Number(d)] || d).join('、')}`;
                     }
                     if (cycleType === 'monthly') return `每月第 ${configObj.day} 天`;
                     if (cycleType === 'monthly_last') return `每月倒数第 ${configObj.day} 天`;
@@ -273,107 +272,24 @@
                     }
                 };
 
-                // 新增：判断日期是否符合循环配置
-                const isCycleMatch = (cycleType, configJsonString, yyyymmdd) => {
-                    const year = parseInt(yyyymmdd.slice(0, 4), 10);
-                    const month = parseInt(yyyymmdd.slice(4, 6), 10);
-                    const day = parseInt(yyyymmdd.slice(6, 8), 10);
-
-                    switch (cycleType) {
-                        case 'daily':
-                            return true;
-                        case 'weekly': {
-                            const weekday = new Date(year, month - 1, day).getDay();
-                            const parsedConfig = JSON.parse(configJsonString);
-                            const daysOfWeek = String(parsedConfig.day || '')
-                                .split(',')
-                                .filter(Boolean)
-                                .map(Number);
-                            return daysOfWeek.includes(weekday);
-                        }
-                        case 'monthly':
-                            return day === Number(JSON.parse(configJsonString).day);
-                        case 'monthly_last': {
-                            const lastDayOfMonth = new Date(year, month, 0).getDate();
-                            return day === Number(lastDayOfMonth - JSON.parse(configJsonString).day + 1);
-                        }
-                        default:
-                            return false;
-                    }
+                const calculateDoneDate = (type, config, base) => {
+                    const d = CycleRules.next(type, config, base);
+                    return d ? toLocalStartOfDayIso(d) : null;
                 };
 
-                const calculateDoneDate = (cycleType, configObj, currentNextDateRaw) => {
-                    const base = new Date(currentNextDateRaw);
-                    base.setHours(0, 0, 0, 0);
-                    let nextDate = new Date(base);
-                    nextDate.setDate(base.getDate() + 1);
-                    let dayCount = 0;
-                    while (
-                        !isCycleMatch(
-                            cycleType,
-                            JSON.stringify(configObj),
-                            toLocalYmd(nextDate).replace(/-/g, '')
-                        ) &&
-                        dayCount <= 365
-                    ) {
-                        nextDate.setDate(nextDate.getDate() + 1);
-                        dayCount++;
-                    }
-                    return nextDate ? toLocalStartOfDayIso(nextDate) : null;
+                const original = ref(null);
+                const draftSchedule = () => {
+                    const day = edit.cycle === 'weekly' ? edit.weeklyDay :
+                        edit.cycle === 'monthly' ? edit.monthlyDay : edit.monthlyLastDay;
+                    const old = original.value;
+                    const unchanged = old && old._cycleType === edit.cycle &&
+                        (edit.cycle === 'daily' || String(old._configObj.day).split(',')[0] === String(day));
+                    const config = unchanged ? old._configObj : edit.cycle === 'daily' ? {} : { day: String(day) };
+                    if (unchanged && !edit.executeToday && CycleRules.localDay(old.next)) return { config, next: old.next };
+                    const d = edit.executeToday ? new Date() : CycleRules.next(edit.cycle, config);
+                    return { config, next: d ? toLocalStartOfDayIso(d) : null };
                 };
-
-                const calculateNextDate = (cycleType, configObj) => {
-                    const today = new Date();
-                    const today0 = new Date(today);
-                    today0.setHours(0, 0, 0, 0);
-                    let nextDate = null;
-
-                    if (cycleType === 'weekly') {
-                        const targetDay = parseInt(configObj.day, 10);
-                        let daysToAdd = (targetDay - today0.getDay() + 7) % 7;
-                        if (daysToAdd === 0) daysToAdd = 7;
-                        nextDate = new Date(today0);
-                        nextDate.setDate(today0.getDate() + daysToAdd);
-                    } else if (cycleType === 'monthly') {
-                        const targetDay = parseInt(configObj.day, 10);
-                        nextDate = new Date(today0.getFullYear(), today0.getMonth(), targetDay);
-                        nextDate.setHours(0, 0, 0, 0);
-                        if (nextDate <= today0) nextDate.setMonth(today0.getMonth() + 1);
-                    } else if (cycleType === 'monthly_last') {
-                        const offsetFromEnd = parseInt(configObj.day, 10);
-                        const lastDay = new Date(today0.getFullYear(), today0.getMonth() + 1, 0);
-                        lastDay.setHours(0, 0, 0, 0);
-                        nextDate = new Date(lastDay);
-                        nextDate.setDate(lastDay.getDate() - (offsetFromEnd - 1));
-                        if (nextDate <= today0) {
-                            const nextMonthLastDay = new Date(today0.getFullYear(), today0.getMonth() + 2, 0);
-                            nextMonthLastDay.setHours(0, 0, 0, 0);
-                            nextDate = new Date(nextMonthLastDay);
-                            nextDate.setDate(nextMonthLastDay.getDate() - (offsetFromEnd - 1));
-                        }
-                    } else if (cycleType === 'daily') {
-                        nextDate = new Date(today0);
-                        nextDate.setDate(today0.getDate() + 1);
-                    }
-
-                    return nextDate ? toLocalStartOfDayIso(nextDate) : null;
-                };
-
-                const computeNextPreviewDate = () => {
-                    if (!edit.cycle) return '--';
-                    let configObj = {};
-                    if (edit.cycle === 'weekly') configObj = { day: String(edit.weeklyDay) };
-                    if (edit.cycle === 'monthly') configObj = { day: String(edit.monthlyDay) };
-                    if (edit.cycle === 'monthly_last') configObj = { day: String(edit.monthlyLastDay) };
-
-                    let next = calculateNextDate(edit.cycle, configObj);
-                    if (edit.executeToday) {
-                        const today0 = new Date();
-                        today0.setHours(0, 0, 0, 0);
-                        next = toLocalStartOfDayIso(today0);
-                    }
-                    return (next || '').split('T')[0] || '--';
-                };
+                const computeNextPreviewDate = () => (draftSchedule().next || '').slice(0, 10) || '--';
 
                 const nextPreview = computed(computeNextPreviewDate);
 
@@ -384,10 +300,11 @@
                         if (v === 'monthly') edit.monthlyDay = 1;
                         if (v === 'monthly_last') edit.monthlyLastDay = 1;
                         edit.executeToday = false;
-                    }
+                    }, { flush: 'sync' }
                 );
 
                 const openEdit = (row) => {
+                    original.value = row;
                     edit.id = row.id;
                     edit.name = row.name || '';
                     edit.note = row.note || '';
@@ -419,17 +336,7 @@
                         const session = ensureAuth();
                         if (!session) return;
 
-                        let cycleConfig = {};
-                        if (edit.cycle === 'weekly') cycleConfig = { day: String(edit.weeklyDay) };
-                        if (edit.cycle === 'monthly') cycleConfig = { day: String(edit.monthlyDay) };
-                        if (edit.cycle === 'monthly_last') cycleConfig = { day: String(edit.monthlyLastDay) };
-
-                        let next = calculateNextDate(edit.cycle, cycleConfig);
-                        if (edit.executeToday) {
-                            const today0 = new Date();
-                            today0.setHours(0, 0, 0, 0);
-                            next = toLocalStartOfDayIso(today0);
-                        }
+                        const { config: cycleConfig, next } = draftSchedule();
 
                         saving.value = true;
                         try {

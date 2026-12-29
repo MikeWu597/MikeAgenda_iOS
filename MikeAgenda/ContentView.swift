@@ -9,7 +9,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if needsSetup || !profile.isComplete {
+            if needsSetup || !profile.isComplete || sessionService.setupError != nil {
                 SetupView()
             } else if !sessionService.isAuthenticated {
                 LoginView()

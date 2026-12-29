@@ -40,7 +40,6 @@ struct EmptyStateView: View {
 
 struct DateHeader: View {
     @Binding var date: Date
-    var onDateChanged: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -49,7 +48,6 @@ struct DateHeader: View {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
                     date = Calendar.current.date(byAdding: .day, value: -1, to: date) ?? date
-                    onDateChanged?()
                 }
             } label: {
                 Image(systemName: "chevron.left")
@@ -60,14 +58,12 @@ struct DateHeader: View {
             DatePicker("", selection: $date, displayedComponents: .date)
                 .labelsHidden()
                 .datePickerStyle(.compact)
-                .onChange(of: date) { _ in onDateChanged?() }
 
             Button {
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
                     date = Calendar.current.date(byAdding: .day, value: 1, to: date) ?? date
-                    onDateChanged?()
                 }
             } label: {
                 Image(systemName: "chevron.right")

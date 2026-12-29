@@ -22,6 +22,11 @@ enum WakeTaskKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct WakeTranscription: Equatable {
+    let text: String
+    let isFinal: Bool
+}
+
 struct WakeTaskConfiguration: Codable, Identifiable, Equatable {
     var id = UUID()
     var kind: WakeTaskKind = .math
@@ -34,6 +39,14 @@ struct WakeTaskConfiguration: Codable, Identifiable, Equatable {
     // JPEGs remain local. Multiple references accommodate light and framing changes.
     var referenceImages: [Data] = []
     var imageDistance = 0.5
+
+    func accepts(_ result: WakeTranscription) -> Bool {
+        guard kind == .phrase, !strictPhrase || result.isFinal else { return false }
+        let actual = normalizedWakePhrase(result.text)
+        let expected = normalizedWakePhrase(target)
+        guard !expected.isEmpty else { return false }
+        return strictPhrase ? actual == expected : actual.contains(expected)
+    }
 
     var validationError: String? {
         if !(1...50).contains(repetitions) { return "任务次数需要在 1–50 之间" }

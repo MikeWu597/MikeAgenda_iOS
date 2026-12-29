@@ -4,7 +4,6 @@ struct SettingsView: View {
     @EnvironmentObject private var sessionService: SessionService
     @StateObject private var settings = SettingsService.shared
     @State private var isLoading = false
-    @State private var isSavingTeaching = false
     @State private var showClearConfirmation = false
 
     var body: some View {
@@ -42,10 +41,11 @@ struct SettingsView: View {
             }
 
             Section("授课模式") {
-                Toggle("授课模式", isOn: $settings.isTeaching)
-                    .onChange(of: settings.isTeaching) { _ in
-                        saveTeaching()
-                    }
+                Toggle("授课模式", isOn: Binding(
+                    get: { settings.isTeaching },
+                    set: { settings.saveTeachingStatus($0) }
+                ))
+                .disabled(isLoading || settings.isSavingTeaching)
             }
 
             Section {
@@ -75,8 +75,7 @@ struct SettingsView: View {
         }
         .confirmationDialog("确认清除连接配置？这将返回初始设置页面。", isPresented: $showClearConfirmation, titleVisibility: .visible) {
             Button("确认", role: .destructive) {
-                ConnectionProfileStore.clear()
-                sessionService.clear()
+                sessionService.clear(removeProfile: true)
             }
             Button("取消", role: .cancel) {}
         }
@@ -84,17 +83,7 @@ struct SettingsView: View {
 
     private func loadSettings() async {
         isLoading = true
-        do {
-            settings.isTeaching = try await APIClient.shared.getTeachingStatus()
-        } catch { settings.isTeaching = false }
+        await settings.loadTeachingStatus()
         isLoading = false
-    }
-
-    private func saveTeaching() {
-        isSavingTeaching = true
-        Task {
-            try? await APIClient.shared.setTeachingStatus(settings.isTeaching)
-            await MainActor.run { isSavingTeaching = false }
-        }
     }
 }

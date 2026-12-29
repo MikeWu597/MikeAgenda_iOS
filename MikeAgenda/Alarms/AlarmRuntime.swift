@@ -72,10 +72,10 @@ final class AlarmController: ObservableObject {
         guard loaded else { throw WakeError.message("本地闹钟未成功载入，请重新打开应用后重试") }
         let directory = storeURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(archive).write(to: storeURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         var excluded = directory
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try excluded.setResourceValues(values)
+        try JSONEncoder().encode(archive).write(to: storeURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     func start() {
         guard !started else { return }; started = true
@@ -163,7 +163,7 @@ final class AlarmController: ObservableObject {
         attemptedSoundMigration = false
         await reconcile()
     }
-    private func scheduleReplacing(_ definition: LocalAlarm, id: UUID, at date: Date? = nil, scheduleOverride: AlarmKit.Alarm.Schedule? = nil) async throws {
+    private func scheduleReplacing(_ definition: LocalAlarm, id: UUID, at date: Date? = nil, scheduleOverride: AlarmKit.Alarm.Schedule? = nil, previousDefinition: LocalAlarm? = nil) async throws {
         guard manager.authorizationState == .authorized else { throw WakeError.message("请先允许系统闹钟权限") }
         guard scheduleMutations.insert(id).inserted else { throw WakeError.message("此闹钟正在更新，请稍后重试") }
         defer { scheduleMutations.remove(id) }
@@ -171,7 +171,7 @@ final class AlarmController: ObservableObject {
         guard existing == nil || existing?.state == .scheduled else { throw WakeError.message("请先完成正在响铃的闹钟，再修改它") }
         // Preserve the old time/repeat schedule for rollback, rather than calculating
         // tomorrow's time from the edited definition.
-        let previous = existing?.schedule.map { configuration(definition, id: id, scheduleOverride: $0, soundOverride: archive.systemSoundVersion == 2 ? nil : .default) }
+        let previous = existing?.schedule.map { configuration(previousDefinition ?? definition, id: id, scheduleOverride: $0, soundOverride: archive.systemSoundVersion == 2 ? nil : .default) }
         if existing != nil && previous == nil { throw WakeError.message("系统闹钟状态正在变化，请稍后重试") }
         let desired = configuration(definition, id: id, at: date, scheduleOverride: scheduleOverride)
         try await AlarmScheduleWriter.replace(id: id, previous: previous, desired: desired, remove: { id in
@@ -206,17 +206,28 @@ final class AlarmController: ObservableObject {
         let old = archive
         if let index = archive.alarms.firstIndex(where: { $0.id == alarm.id }) { archive.alarms[index] = alarm }
         else { archive.alarms.append(alarm) }
+        // Commit the complete local change before touching AlarmKit. A second
+        // disk write after successful scheduling would introduce another failure point.
+        archive.removedTaskAlarmIDs?.removeAll { $0 == alarm.id }
         do { try persist() } catch { archive = old; throw error }
+        let previous = old.alarms.first { $0.id == alarm.id }
         do {
-            if alarm.enabled { try await scheduleReplacing(alarm, id: alarm.id) }
-            else { try cancelIfPresent(alarm.id) }
-            archive.removedTaskAlarmIDs?.removeAll { $0 == alarm.id }
-            try persist()
+            if alarm.enabled {
+                try await scheduleReplacing(alarm, id: alarm.id, previousDefinition: previous)
+            } else {
+                try cancelIfPresent(alarm.id)
+            }
         } catch {
-            // Only revert this definition; other alarm sessions may change while schedule awaits.
-            archive.alarms.removeAll { $0.id == alarm.id }
-            if let previous = old.alarms.first(where: { $0.id == alarm.id }) { archive.alarms.append(previous) }
-            try? persist()
+            // Only revert this alarm. Other sessions may have changed during the await.
+            if let previous, let index = archive.alarms.firstIndex(where: { $0.id == alarm.id }) {
+                archive.alarms[index] = previous
+            } else {
+                archive.alarms.removeAll { $0.id == alarm.id }
+            }
+            if old.removedTaskAlarmIDs?.contains(alarm.id) == true {
+                archive.removedTaskAlarmIDs = Array(Set((archive.removedTaskAlarmIDs ?? []) + [alarm.id]))
+            }
+            try persist()
             throw error
         }
         await reconcile()
@@ -245,10 +256,15 @@ final class AlarmController: ObservableObject {
     func delete(_ alarm: LocalAlarm) async throws {
         guard !busy else { throw WakeError.message("正在更新闹钟，请稍后重试") }
         guard !archive.sessions.contains(where: { $0.alarm.id == alarm.id && !$0.isTest && $0.finishedAt == nil }) else { throw WakeError.message("请先结束正在执行的闹钟") }
-        try cancelIfPresent(alarm.id)
         let old = archive
         archive.alarms.removeAll { $0.id == alarm.id }
         do { try persist() } catch { archive = old; throw error }
+        do { try cancelIfPresent(alarm.id) }
+        catch {
+            archive = old
+            try persist()
+            throw error
+        }
         await reconcile()
     }
     private func cancelIfPresent(_ id: UUID) throws {

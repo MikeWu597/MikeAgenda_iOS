@@ -23,19 +23,10 @@ final class PortAPIService {
     /// Query real-time port flow for 西九龙 (departure/arrival transit time & smoothness)
     func queryClearanceFlowToXJL() async throws -> PortFlowData {
         let result = try await encryptedPost("/szface/staticCon/queryMyClearanceInfoToXJL", body: [:])
-        guard let raw = result["data"] as? String,
-              let rawData = raw.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
-              let inner = json["data"] as? [String: Any] else {
-            throw URLError(.cannotParseResponse)
-        }
-        return PortFlowData(
-            datetime: inner["datetime"] as? String ?? "",
-            departureTransitTime: inner["departure_transit_time"] as? Int ?? 0,
-            arrivalTransitTime: inner["arrival_transit_time"] as? Int ?? 0,
-            departureTransitSmooth: inner["departure_transit_smooth"] as? String ?? "",
-            arrivalTransitSmooth: inner["arrival_transit_smooth"] as? String ?? ""
-        )
+        var data = result["data"]
+        if let raw = data as? String { data = try JSONSerialization.jsonObject(with: Data(raw.utf8)) }
+        guard let payload = data as? [String: Any] else { throw URLError(.cannotParseResponse) }
+        return try PortFlowData(payload["data"] as? [String: Any] ?? payload)
     }
 
     /// POST with automatic response decryption

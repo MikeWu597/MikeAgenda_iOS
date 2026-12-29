@@ -107,34 +107,27 @@ struct LoginView: View {
             }
         }
         .task {
-            await silentLogin()
-        }
-    }
-
-    private func silentLogin() async {
-        guard let session = sessionService.session, !session.isEmpty else { return }
-        do {
-            _ = try await APIClient.shared.getItems()
-            sessionService.isAuthenticated = true
-        } catch {
-            sessionService.clear()
+            if username.isEmpty { username = ConnectionProfileStore.load().trimmedUsername }
         }
     }
 
     private func login() {
+        guard !isLoading else { return }
+        let profile = ConnectionProfile(domain: ConnectionProfileStore.load().domain,
+                                        username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        password: password)
         isLoading = true
         errorMessage = nil
         Task {
+            defer { isLoading = false }
             do {
-                let token = try await APIClient.shared.login(username: username, password: password)
-                await MainActor.run {
-                    sessionService.save(token)
-                }
+                let token = try await APIClient.shared.login(username: profile.username, password: profile.password)
+                guard ConnectionProfileStore.load().domain == profile.domain, !sessionService.isAuthenticated else { return }
+                try sessionService.save(token, profile: profile)
             } catch {
-                await MainActor.run {
-                    errorMessage = error.localizedDescription
-                    isLoading = false
-                }
+                guard !sessionService.isAuthenticated, !Task.isCancelled else { return }
+                // A saved address may have moved. Reuse Setup's existing server and error fields.
+                sessionService.setupError = error.localizedDescription
             }
         }
     }

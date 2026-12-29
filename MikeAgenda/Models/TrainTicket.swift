@@ -30,3 +30,22 @@ struct TrainTicket: Identifiable, Codable, Equatable {
     let rzPrice: String
     let yzPrice: String
 }
+
+// Both stations use UTC+8 regardless of the phone's time zone or preferred calendar.
+nonisolated enum TrainClock {
+    static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        return calendar
+    }
+
+    static func day(_ date: Date) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
+    }
+
+    static func departure(_ ticket: TrainTicket, on date: Date) -> Date? {
+        guard let minutes = Course.minutes(ticket.fromTime) else { return nil }
+        return calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: date)
+    }
+}

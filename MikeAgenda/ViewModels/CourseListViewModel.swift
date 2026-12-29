@@ -31,20 +31,26 @@ final class CourseListViewModel: ObservableObject {
         }
     }
 
-    func save(_ course: Course, revision: Int, allowConflict: Bool) async throws {
+    func save(_ course: Course, revision: Int, confirmation: ScheduleConfirmation?) async throws {
         try await update {
-            try await APIClient.shared.addOrUpdateCourse(course, revision: revision, allowConflict: allowConflict)
+            try await APIClient.shared.addOrUpdateCourse(course, revision: revision, confirmation: confirmation)
         }
     }
 
-    func save(_ semester: Semester, revision: Int, confirmTrim: Bool) async throws {
+    func save(_ semester: Semester, revision: Int, confirmation: ScheduleConfirmation?) async throws {
         try await update {
-            try await APIClient.shared.saveSemester(semester, revision: revision, confirmTrim: confirmTrim)
+            try await APIClient.shared.saveSemester(semester, revision: revision, confirmation: confirmation)
         }
     }
 
     func delete(_ course: Course) async throws {
-        try await update { try await APIClient.shared.deleteCourse(id: course.id) }
+        let revision = semester?.revision ?? 0
+        do {
+            try await update { try await APIClient.shared.deleteCourse(course, revision: revision) }
+        } catch {
+            if error is ScheduleConfirmation { await load() }
+            throw error
+        }
     }
 
     private func update(_ operation: () async throws -> CourseSchedule) async throws {
@@ -56,7 +62,24 @@ final class CourseListViewModel: ObservableObject {
         apply(next)
     }
 
+    func refreshFromWidget() async {
+        await load()
+        reloadWidget()
+    }
+
+    func setTeaching(_ enabled: Bool, forceReload: Bool = false) {
+        if forceReload { generation += 1; isLoading = false }
+        if var current = schedule, current.teachingEnabled != enabled {
+            current.teachingEnabled = enabled
+            apply(current)
+        } else if forceReload {
+            if !enabled { CourseActivityService.shared.stop() }
+            reloadWidget()
+        }
+    }
+
     private func apply(_ next: CourseSchedule) {
+        if let enabled = next.teachingEnabled { SettingsService.shared.receivedTeachingStatus(enabled) }
         loadError = nil
         if schedule != next {
             schedule = next
@@ -68,6 +91,7 @@ final class CourseListViewModel: ObservableObject {
 
     func clear() {
         generation += 1
+        SettingsService.shared.clearTeaching()
         schedule = nil
         isLoading = false
         loadError = nil

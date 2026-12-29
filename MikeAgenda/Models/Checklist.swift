@@ -1,25 +1,47 @@
 import Foundation
 
-struct Checklist: Identifiable, Codable, Equatable {
+struct Checklist: Identifiable, Decodable, Equatable {
     let id: Int
     var name: String
-    var items: [ChecklistItem]?
-    var createdAt: String?
+    let orderIndex: Int
+    let items: [ChecklistItem]?
 
     enum CodingKeys: String, CodingKey {
         case id, name, items
-        case createdAt = "created_at"
+        case orderIndex = "order_index"
     }
 }
 
-struct ChecklistItem: Identifiable, Codable, Equatable {
+struct ChecklistItem: Codable, Equatable {
     let id: Int?
-    var content: String
-    var checked: Bool?
-    var sortOrder: Int?
+    var name: String
+    var checked: Bool
+    let orderIndex: Int
 
     enum CodingKeys: String, CodingKey {
-        case id, content, checked
-        case sortOrder = "sort_order"
+        case id, name, checked
+        case orderIndex = "order_index"
+    }
+
+    init(name: String) {
+        id = nil
+        self.name = name
+        checked = false
+        orderIndex = 0
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        orderIndex = try c.decode(Int.self, forKey: .orderIndex)
+        if let flag = try? c.decode(Bool.self, forKey: .checked) {
+            checked = flag
+        } else {
+            checked = try c.decodeIfPresent(Int.self, forKey: .checked) == 1
+        }
     }
 }
+
+struct ChecklistsResponse: Decodable { let checklists: [Checklist] }
+struct ChecklistResponse: Decodable { let checklist: Checklist }

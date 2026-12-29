@@ -7,10 +7,7 @@ struct ShenzhenTrainListView: View {
     @State private var showList = false
     @State private var now = Date()
     @State private var gateInfo: String?
-    @State private var fetchingGate = false
     @State private var mtrStatus: MTRTrainStatus?
-    @State private var fetchingMTR = false
-    @State private var mtrTick = 0
     @State private var completedCPs: Set<String> = []
     @State private var portFlow: PortFlowData?
     @State private var fetchingPortFlow = false
@@ -33,7 +30,7 @@ struct ShenzhenTrainListView: View {
                     Text(error)
                         .foregroundColor(.secondary)
                     Button("重试") {
-                        Task { await service.fetchTickets() }
+                        Task { await loadTickets() }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -56,51 +53,69 @@ struct ShenzhenTrainListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onReceive(timer) { _ in
             now = Date()
-            mtrTick += 1
-            if isMTRPrimary && mtrTick % 5 == 0 {
-                Task {
-                    mtrStatus = try? await APIClient.shared.fetchMTRToAustin()
-                }
-            }
-            if showGate && gateInfo == nil && !fetchingGate, let train = selectedTrain {
-                fetchingGate = true
-                Task {
-                    gateInfo = await service.fetchGateInfo(trainCode: train.trainNo)
-                    fetchingGate = false
-                }
-            }
-            if showGate && portFlow == nil && !fetchingPortFlow {
-                fetchingPortFlow = true
-                portFlowError = nil
-                Task.detached { [service = PortAPIService.shared] in
-                    do {
-                        let flow = try await service.queryClearanceFlowToXJL()
-                        await MainActor.run { portFlow = flow; fetchingPortFlow = false }
-                    } catch {
-                        await MainActor.run { portFlowError = error.localizedDescription; fetchingPortFlow = false }
-                    }
-                }
-            }
         }
-        .task {
-            await service.fetchTickets()
-            if let best = firstPurchasable() { selectedTrain = best }
-            else if selectedTrain == nil { selectedTrain = service.tickets.first }
-        }
-        .onAppear {
-            if let best = firstPurchasable() { selectedTrain = best }
-            else if selectedTrain == nil { selectedTrain = service.tickets.first }
+        .task(id: TrainClock.day(now)) { await loadTickets() }
+        .task(id: gateKey) {
             gateInfo = nil
-            fetchingGate = false
-            completedCPs = []
+            guard let key = gateKey, let train = selectedTrain else { return }
+            while !Task.isCancelled {
+                let result = await service.fetchGateInfo(trainCode: train.trainNo, date: now)
+                guard !Task.isCancelled, gateKey == key else { return }
+                gateInfo = result
+                try? await Task.sleep(for: .seconds(result == nil ? 10 : 60))
+            }
+        }
+        .task(id: isMTRPrimary ? selectedTrain?.id : nil) {
+            mtrStatus = nil
+            guard isMTRPrimary, let id = selectedTrain?.id else { return }
+            while !Task.isCancelled {
+                let result = try? await APIClient.shared.fetchMTRToAustin()
+                guard !Task.isCancelled, selectedTrain?.id == id, isMTRPrimary else { return }
+                mtrStatus = result
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        .task(id: gateKey) {
             portFlow = nil
-            fetchingPortFlow = false
             portFlowError = nil
+            fetchingPortFlow = false
+            guard let key = gateKey else { return }
+            while !Task.isCancelled {
+                fetchingPortFlow = true
+                do {
+                    let flow = try await PortAPIService.shared.queryClearanceFlowToXJL()
+                    guard !Task.isCancelled, key == gateKey else { return }
+                    portFlow = flow
+                    portFlowError = nil
+                } catch {
+                    guard !Task.isCancelled, key == gateKey else { return }
+                    portFlow = nil
+                    portFlowError = error.localizedDescription
+                }
+                fetchingPortFlow = false
+                try? await Task.sleep(for: .seconds(portFlow == nil ? 15 : 60))
+            }
         }
         .sheet(isPresented: $showList) {
             NavigationStack {
                 trainListSheet
             }
+        }
+    }
+
+    private var gateKey: String? {
+        guard showGate, let train = selectedTrain else { return nil }
+        return "\(TrainClock.day(now))_\(train.id)"
+    }
+
+    private func loadTickets() async {
+        await service.fetchTickets(for: now)
+        guard !Task.isCancelled, service.errorMessage == nil else { return }
+        if let previous = selectedTrain, let current = service.tickets.first(where: { $0.id == previous.id }) {
+            selectedTrain = current
+        } else {
+            selectedTrain = firstPurchasable() ?? service.tickets.first(where: \.canBook) ?? service.tickets.first
+            completedCPs = []
         }
     }
 
@@ -134,13 +149,12 @@ struct ShenzhenTrainListView: View {
     }
 
     private func firstPurchasable() -> TrainTicket? {
-        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd HH:mm"
-        let today = df.string(from: Date()).prefix(10)
-        return service.tickets.first { ticket in
-            guard let dep = df.date(from: "\(today) \(ticket.fromTime)") else { return false }
-            return dep.timeIntervalSinceNow > 45 * 60
+        service.tickets.first { ticket in
+            guard ticket.canBook, let departure = departureDate(ticket) else { return false }
+            return departure.timeIntervalSince(now) > 45 * 60
         }
     }
+
     private var mtrCountdownMinutes: Int {
         guard let train = selectedTrain,
               let departure = departureDate(train) else { return 999 }
@@ -312,11 +326,7 @@ struct ShenzhenTrainListView: View {
         }
     }
     private func departureDate(_ train: TrainTicket) -> Date? {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        let today = df.string(from: now)
-        df.dateFormat = "yyyy-MM-dd HH:mm"
-        return df.date(from: "\(today) \(train.fromTime)")
+        TrainClock.departure(train, on: now)
     }
 
     private func countdownText(_ interval: TimeInterval) -> String {
@@ -364,13 +374,9 @@ struct ShenzhenTrainListView: View {
         List {
             ForEach(service.tickets) { ticket in
                 Button {
+                    if selectedTrain?.id != ticket.id { gateInfo = nil }
                     selectedTrain = ticket
-                    gateInfo = nil
-                    fetchingGate = false
                     completedCPs = []
-                    portFlow = nil
-                    fetchingPortFlow = false
-                    portFlowError = nil
                     showList = false
                 } label: {
                     TicketRowView(ticket: ticket, isSelected: ticket.id == selectedTrain?.id)

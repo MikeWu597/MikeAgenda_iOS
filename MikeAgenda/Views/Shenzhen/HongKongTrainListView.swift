@@ -10,7 +10,6 @@ struct HongKongTrainListView: View {
     @State private var now = Date()
     @State private var arrivedCPs: Set<Int> = []
     @State private var gateInfo: String?
-    @State private var fetchingGate = false
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -34,7 +33,7 @@ struct HongKongTrainListView: View {
                     Text(error)
                         .foregroundColor(.secondary)
                     Button("重试") {
-                        Task { await service.fetchTickets() }
+                        Task { await loadTickets() }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -58,26 +57,19 @@ struct HongKongTrainListView: View {
         .onReceive(timer) { _ in
             now = Date()
             checkArrival()
-            if showGate && gateInfo == nil && !fetchingGate, let train = selectedTrain {
-                fetchingGate = true
-                Task {
-                    gateInfo = await service.fetchGateInfo(trainCode: train.trainNo)
-                    fetchingGate = false
-                }
-            }
         }
-        .task {
-            await service.fetchTickets()
-            if selectedTrain == nil, let best = bestTrain() {
-                selectedTrain = best
+        .task(id: TrainClock.day(now)) { await loadTickets() }
+        .task(id: gateKey) {
+            gateInfo = nil
+            guard let key = gateKey, let train = selectedTrain else { return }
+            while !Task.isCancelled {
+                let result = await service.fetchGateInfo(trainCode: train.trainNo, date: now)
+                guard !Task.isCancelled, gateKey == key else { return }
+                gateInfo = result
+                try? await Task.sleep(for: .seconds(result == nil ? 10 : 60))
             }
         }
         .onAppear {
-            if selectedTrain == nil, let best = bestTrain() {
-                selectedTrain = best
-            }
-            gateInfo = nil
-            fetchingGate = false
             arrivedCPs = []
             preFilterByLocation()
             locationService.startTracking()
@@ -89,6 +81,23 @@ struct HongKongTrainListView: View {
             NavigationStack {
                 trainListSheet
             }
+        }
+    }
+
+    private var gateKey: String? {
+        guard showGate, let train = selectedTrain else { return nil }
+        return "\(TrainClock.day(now))_\(train.id)"
+    }
+
+    private func loadTickets() async {
+        await service.fetchTickets(for: now)
+        guard !Task.isCancelled, service.errorMessage == nil else { return }
+        if let previous = selectedTrain, let current = service.tickets.first(where: { $0.id == previous.id }) {
+            selectedTrain = current
+        } else {
+            selectedTrain = bestTrain()
+            arrivedCPs = []
+            preFilterByLocation()
         }
     }
 
@@ -280,12 +289,14 @@ struct HongKongTrainListView: View {
 
     // Select best train based on GPS speed color: green > orange > red > fallback
     private func bestTrain() -> TrainTicket? {
-        guard let loc = locationService.currentLocation else { return service.tickets.first }
+        let available = service.tickets.filter(\.canBook)
+        guard !available.isEmpty else { return service.tickets.first }
+        guard locationService.currentLocation != nil else { return available.first }
 
         var bestScore = Int.max
         var best: TrainTicket?
 
-        for ticket in service.tickets {
+        for ticket in available {
             guard let dep = departureDate(ticket) else { continue }
             let checkpoints: [(Int, TimeInterval)] = [
                 (0, -11 * 60), (1, -6.5 * 60), (2, -4 * 60),
@@ -310,15 +321,11 @@ struct HongKongTrainListView: View {
                 best = ticket
             }
         }
-        return best ?? service.tickets.first
+        return best ?? available.first
     }
 
     private func departureDate(_ train: TrainTicket) -> Date? {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        let today = df.string(from: now)
-        df.dateFormat = "yyyy-MM-dd HH:mm"
-        return df.date(from: "\(today) \(train.fromTime)")
+        TrainClock.departure(train, on: now)
     }
 
     private func countdownText(_ interval: TimeInterval) -> String {
@@ -366,9 +373,8 @@ struct HongKongTrainListView: View {
         List {
             ForEach(service.tickets) { ticket in
                 Button {
+                    if selectedTrain?.id != ticket.id { gateInfo = nil }
                     selectedTrain = ticket
-                    gateInfo = nil
-                    fetchingGate = false
                     arrivedCPs = []
                     preFilterByLocation()
                     showList = false

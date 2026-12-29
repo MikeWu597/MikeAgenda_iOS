@@ -3,6 +3,7 @@ import SwiftUI
 struct ProjectListView: View {
     @State private var projects: [Project] = []
     @State private var isLoading = true
+    @State private var latest = LatestRead()
     @State private var showForm = false
 
     var body: some View {
@@ -25,8 +26,10 @@ struct ProjectListView: View {
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task {
-                                try? await APIClient.shared.deleteProject(id: project.id)
-                                await load()
+                                do {
+                                    try await APIClient.shared.deleteProject(id: project.id)
+                                    await load()
+                                } catch { OperationFeedback.failed(error) }
                             }
                         } label: { Label("删除", systemImage: "trash") }
                     }
@@ -37,7 +40,9 @@ struct ProjectListView: View {
         .toolbar {
             Button { showForm = true } label: { Image(systemName: "plus") }
         }
-        .task { await load() }
+        .task {
+            await OperationFeedback.initialRead(while: { isLoading }) { await load() }
+        }
         .refreshable { await load() }
         .sheet(isPresented: $showForm) {
             NavigationStack { ProjectFormView(onSaved: { Task { await load() } }) }
@@ -45,8 +50,9 @@ struct ProjectListView: View {
     }
 
     private func load() async {
-        isLoading = true
-        projects = (try? await APIClient.shared.getProjects()) ?? []
-        isLoading = false
+        do {
+            projects = try await latest.value { try await APIClient.shared.getProjects() }
+            isLoading = false
+        } catch { OperationFeedback.failed(error) }
     }
 }

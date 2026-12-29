@@ -6,7 +6,7 @@ import CoreLocation
 // MARK: - 系统相机包装
 
 private struct CameraPicker: UIViewControllerRepresentable {
-    var onCapture: (UIImage) -> Void
+    var onCapture: (UIImage, CheckInCapture) -> Void
     @Environment(\.dismiss) private var dismiss
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -16,18 +16,55 @@ private struct CameraPicker: UIViewControllerRepresentable {
         vc.sourceType = .camera
         vc.cameraCaptureMode = .photo
         vc.delegate = context.coordinator
+        context.coordinator.start()
         return vc
     }
 
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    static func dismantleUIViewController(_ controller: UIImagePickerController, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate, CLLocationManagerDelegate {
+        private let manager = CLLocationManager()
+        private var samples: [CLLocation] = []
+
+        func start() {
+            manager.delegate = self
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+            locationManagerDidChangeAuthorization(manager)
+        }
+
+        func stop() {
+            manager.stopUpdatingLocation()
+            manager.delegate = nil
+            samples.removeAll()
+        }
+
+        func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+            if manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse {
+                manager.startUpdatingLocation()
+            } else {
+                manager.stopUpdatingLocation()
+                samples.removeAll()
+            }
+        }
+
+        func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+            samples.append(contentsOf: locations)
+        }
+
         let parent: CameraPicker
         init(_ parent: CameraPicker) { self.parent = parent }
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             if let image = info[.originalImage] as? UIImage {
-                parent.onCapture(image)
+                let capture = CheckInCapture(metadata: info[.mediaMetadata] as? [String: Any],
+                                             samples: samples, confirmedAt: Date())
+                stop()
+                parent.onCapture(image, capture)
             }
             parent.dismiss()
         }
@@ -43,7 +80,7 @@ private struct CameraPicker: UIViewControllerRepresentable {
 struct CheckInComposedView: View {
     let image: UIImage
     let capturedAt: Date
-    let address: String
+    let address: String?
     let width: CGFloat
 
     private var height: CGFloat { width * image.size.height / max(image.size.width, 1) }
@@ -89,7 +126,7 @@ struct CheckInComposedView: View {
                     HStack(alignment: .top, spacing: width * 0.006) {
                         Image(systemName: "mappin.and.ellipse")
                             .font(.system(size: addrFont))
-                        Text(address.isEmpty ? "定位中…" : address)
+                        Text(address ?? "定位中…")
                             .font(.system(size: addrFont, weight: .medium))
                             .lineLimit(3)
                     }
@@ -109,18 +146,17 @@ struct CheckInComposedView: View {
 // MARK: - 打卡工具
 
 struct CheckInToolView: View {
-    @ObservedObject private var locationService = LocationService.shared
-
     @State private var photo: UIImage?
     @State private var capturedAt = Date()
-    @State private var address = ""
+    @State private var address: String?
+    @State private var captureID = UUID()
+    @State private var captureLocation: CLLocation?
     @State private var showCamera = false
     @State private var cameraUnavailable = false
     @State private var autoPresented = false
     @State private var isSaving = false
     @State private var saveNotice: String?
     @State private var exportedFile: ExportedMediaFile?
-    @State private var lastGeocodedLocation: CLLocation?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -163,14 +199,14 @@ struct CheckInToolView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(photo == nil || isSaving)
+                .disabled(photo == nil || address == nil || isSaving)
 
                 Button { sharePhoto() } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .disabled(photo == nil || isSaving)
+                .disabled(photo == nil || address == nil || isSaving)
             }
             .padding()
             .background(.bar)
@@ -178,27 +214,26 @@ struct CheckInToolView: View {
         .navigationTitle("打卡")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            locationService.requestLocation()
-            locationService.startTracking()
             if photo == nil && !autoPresented {
                 autoPresented = true
                 openCamera()
             }
         }
-        .onDisappear {
-            locationService.stopTracking()
-        }
-        .onChange(of: locationService.currentLocation) { _, location in
-            guard let location else { return }
-            // 位置移动超过 50 米才重新逆地理编码，避免频繁请求
-            if let last = lastGeocodedLocation, location.distance(from: last) < 50 { return }
-            lastGeocodedLocation = location
-            Task { await reverseGeocode(location) }
+        .task(id: captureID) {
+            guard photo != nil, address == nil, let location = captureLocation else { return }
+            let id = captureID
+            let resolved = await reverseGeocode(location)
+            guard !Task.isCancelled, captureID == id else { return }
+            address = resolved
         }
         .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { image in
+            CameraPicker { image, capture in
                 photo = image
-                capturedAt = Date()
+                capturedAt = capture.time
+                captureLocation = capture.location
+                // No permission or no sufficiently recent fix: leave the location blank.
+                address = capture.location == nil ? "" : nil
+                captureID = UUID()
             }
             .ignoresSafeArea()
         }
@@ -237,30 +272,27 @@ struct CheckInToolView: View {
 
     // MARK: - MapKit 逆地理编码
 
-    private func reverseGeocode(_ location: CLLocation) async {
-        guard let request = MKReverseGeocodingRequest(location: location) else { return }
+    private func reverseGeocode(_ location: CLLocation) async -> String {
+        let fallback = String(format: "%.5f, %.5f", location.coordinate.latitude, location.coordinate.longitude)
+        guard let request = MKReverseGeocodingRequest(location: location) else { return fallback }
         request.preferredLocale = Locale(identifier: "zh_CN")
-        do {
-            let items = try await request.mapItems
-            guard let item = items.first else { return }
-            let full = item.addressRepresentations?.fullAddress(includingRegion: true, singleLine: true) ?? ""
-            var result = full
-            if let poi = item.name, !poi.isEmpty, !full.contains(poi) {
-                result = full.isEmpty ? poi : "\(full) · \(poi)"
-            }
-            if result.isEmpty {
-                result = String(format: "%.5f, %.5f", location.coordinate.latitude, location.coordinate.longitude)
-            }
-            address = result
-        } catch {
-            // 编码失败时保留现有地址，静默降级
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { request.cancel() }
         }
+        defer { timeout.cancel() }
+        guard let item = try? await request.mapItems.first else { return fallback }
+        let full = item.addressRepresentations?.fullAddress(includingRegion: true, singleLine: true) ?? ""
+        if let poi = item.name, !poi.isEmpty, !full.contains(poi) {
+            return full.isEmpty ? poi : "\(full) · \(poi)"
+        }
+        return full.isEmpty ? fallback : full
     }
 
     // MARK: - 导出
 
     private func renderImage() -> Data? {
-        guard let photo else { return nil }
+        guard let photo, let address else { return nil }
         let view = CheckInComposedView(
             image: photo,
             capturedAt: capturedAt,

@@ -2,6 +2,7 @@ import Foundation
 
 nonisolated struct Course: Identifiable, Decodable, Equatable {
     let id: Int
+    var revision: Int?
     var courseCode: String
     var courseName: String
     var courseColor: String?
@@ -16,6 +17,7 @@ nonisolated struct Course: Identifiable, Decodable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, venue, day
+        case revision = "course_revision"
         case courseCode = "course_code"
         case courseName = "course_name"
         case courseColor = "course_color"
@@ -34,6 +36,7 @@ nonisolated struct Course: Identifiable, Decodable, Equatable {
             return (try? c.decode(String.self, forKey: key)).flatMap(Int.init)
         }
         id = integer(.id) ?? 0
+        revision = integer(.revision)
         courseCode = try c.decodeIfPresent(String.self, forKey: .courseCode) ?? ""
         courseName = try c.decodeIfPresent(String.self, forKey: .courseName) ?? ""
         courseColor = try c.decodeIfPresent(String.self, forKey: .courseColor)

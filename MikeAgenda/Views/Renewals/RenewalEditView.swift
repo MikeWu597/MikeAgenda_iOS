@@ -10,7 +10,33 @@ struct RenewalEditView: View {
     @State private var expiryDate = Date()
     @State private var reminderDays = 7
     @State private var selectedCategoryID = 0
+    @Environment(\.dismiss) private var dismiss
     @State private var isLoading = false
+    @State private var validDate = false
+
+    init(renewal: Renewal, categories: [RenewalCategory], onSaved: @escaping () -> Void) {
+        self.renewal = renewal
+        self.categories = categories
+        self.onSaved = onSaved
+        _name = State(initialValue: renewal.name)
+        _description = State(initialValue: renewal.description ?? "")
+        let date = renewal.expiryDate.flatMap(AgendaDate.day)
+        _expiryDate = State(initialValue: date ?? Date())
+        _validDate = State(initialValue: date != nil)
+        _reminderDays = State(initialValue: renewal.reminderDays ?? 7)
+        let selected = categories.first { $0.id == renewal.categoryID }
+        _selectedCategoryID = State(initialValue: selected?.id ?? 0)
+    }
+
+    private var availableCategories: [RenewalCategory] {
+        guard selectedCategoryID == 0 else { return categories }
+        return [.uncategorized] + categories
+    }
+
+    private var canSave: Bool {
+        validDate && !isLoading && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            Renewal.reminderRange.contains(reminderDays) && categories.contains { $0.id == selectedCategoryID }
+    }
 
     var body: some View {
         Form {
@@ -22,7 +48,7 @@ struct RenewalEditView: View {
             }
             Section("分类") {
                 Picker("分类", selection: $selectedCategoryID) {
-                    ForEach(categories) { Text($0.name).tag($0.id) }
+                    ForEach(availableCategories) { Text($0.name).tag($0.id) }
                 }
             }
             Section {
@@ -31,35 +57,29 @@ struct RenewalEditView: View {
                 } label: {
                     HStack { Spacer(); if isLoading { ProgressView() }; Text("保存修改"); Spacer() }
                 }
+                .disabled(!canSave)
             }
         }
         .navigationTitle("编辑续订")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            name = renewal.name
-            description = renewal.description ?? ""
-            if let exp = renewal.expiryDate, exp.count >= 10 {
-                let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-                expiryDate = f.date(from: String(exp.prefix(10))) ?? Date()
-            }
-            reminderDays = renewal.reminderDays ?? 7
-            selectedCategoryID = renewal.categoryID ?? (categories.first?.id ?? 0)
-        }
+        .onChange(of: expiryDate) { _, _ in validDate = true }
     }
 
     private func save() {
+        guard canSave else { return }
         isLoading = true
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
         Task {
             do {
                 try await APIClient.shared.updateRenewal(
                     id: renewal.id, name: name, description: description,
-                    expiryDate: f.string(from: expiryDate),
+                    expiryDate: SchoolCalendar.iso(expiryDate),
                     reminderDays: reminderDays, categoryID: selectedCategoryID
                 )
-                await MainActor.run { isLoading = false; onSaved() }
+                onSaved()
+                dismiss()
             } catch {
-                await MainActor.run { isLoading = false }
+                isLoading = false
+                OperationFeedback.failed(error)
             }
         }
     }

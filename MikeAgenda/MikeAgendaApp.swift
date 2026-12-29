@@ -11,6 +11,11 @@ struct MikeAgendaApp: App {
                 .environmentObject(sessionService)
                 .environmentObject(settingsService)
                 .preferredColorScheme(settingsService.effectiveColorScheme)
+                .onOpenURL { url in
+                    guard url.scheme?.lowercased() == "mikeagenda", url.host?.lowercased() == "refresh",
+                          sessionService.isAuthenticated else { return }
+                    Task { await CourseListViewModel.shared.refreshFromWidget() }
+                }
                 #if !targetEnvironment(macCatalyst)
                 .modifier(AlarmRootModifier())
                 #endif

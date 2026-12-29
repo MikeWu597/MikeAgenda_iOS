@@ -54,7 +54,7 @@ struct WakeTaskRunner: View {
                     Text(speech.message).font(.subheadline).foregroundStyle(.secondary)
                     if !speech.transcript.isEmpty { Text("已识别：" + speech.transcript) }
                     Button(speech.running ? "停止识别" : "开始说话") {
-                        if speech.running { speech.stop() }
+                        if speech.running { speech.finishListening() }
                         else { phraseAccepted = false; Task { await speech.start(locale: task.locale) } }
                     }.buttonStyle(.borderedProminent)
                     Text("每次点击开始完成一遍句子，识别在设备上进行。").font(.caption).foregroundStyle(.secondary)
@@ -67,13 +67,9 @@ struct WakeTaskRunner: View {
         .disabled(busy || finished)
         .onAppear { count = initialCount; question = .make(difficulty: task.difficulty); checkComplete() }
         .sheet(isPresented: $camera) { WakeCamera { process($0) }.ignoresSafeArea() }
-        .onChange(of: speech.transcript) { _, text in
-            guard task.kind == .phrase, !phraseAccepted, !finished else { return }
-            let actual = normalizedWakePhrase(text), expected = normalizedWakePhrase(task.target)
-            guard !expected.isEmpty else { return }
-            if task.strictPhrase ? actual == expected : actual.contains(expected) {
-                phraseAccepted = true; speech.stop(); advance(); message = "句子匹配成功"
-            }
+        .onChange(of: speech.result) { _, result in
+            guard let result, task.accepts(result), !phraseAccepted, !finished, phase == .active else { return }
+            phraseAccepted = true; speech.stop(); advance(); message = "句子匹配成功"
         }
         .onChange(of: phase) { _, phase in
             if phase != .active { speech.stop(); message = "识别已暂停，返回后请点击开始" }

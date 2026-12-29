@@ -1,8 +1,11 @@
 import SwiftUI
 
 struct CategoryListView: View {
+    @Environment(\.dismiss) private var close
+    var onSelected: ((Int) -> Void)?
     @State private var categories: [Category] = []
     @State private var isLoading = true
+    @State private var latest = LatestRead()
     @State private var showForm = false
 
     var body: some View {
@@ -18,11 +21,19 @@ struct CategoryListView: View {
                         Text(cat.name)
                         Spacer()
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard let onSelected else { return }
+                        onSelected(cat.id)
+                        close()
+                    }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task {
-                                try? await APIClient.shared.deleteCategory(id: cat.id)
-                                await load()
+                                do {
+                                    try await APIClient.shared.deleteCategory(id: cat.id)
+                                    await load()
+                                } catch { OperationFeedback.failed(error) }
                             }
                         } label: { Label("删除", systemImage: "trash") }
                     }
@@ -33,7 +44,9 @@ struct CategoryListView: View {
         .toolbar {
             Button { showForm = true } label: { Image(systemName: "plus") }
         }
-        .task { await load() }
+        .task {
+            await OperationFeedback.initialRead(while: { isLoading }) { await load() }
+        }
         .refreshable { await load() }
         .sheet(isPresented: $showForm) {
             NavigationStack { CategoryFormView(onSaved: { Task { await load() } }) }
@@ -41,9 +54,10 @@ struct CategoryListView: View {
     }
 
     private func load() async {
-        isLoading = true
-        categories = (try? await APIClient.shared.getCategories()) ?? []
-        isLoading = false
+        do {
+            categories = try await latest.value { try await APIClient.shared.getCategories() }
+            isLoading = false
+        } catch { OperationFeedback.failed(error) }
     }
 }
 
@@ -78,7 +92,7 @@ struct CategoryFormView: View {
                         Spacer()
                     }
                 }
-                .disabled(name.isEmpty || isLoading)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
             }
         }
         .navigationTitle("创建分类")
@@ -91,10 +105,13 @@ struct CategoryFormView: View {
     private func save() {
         isLoading = true
         Task {
-            try? await APIClient.shared.createCategory(name: name, color: color.toHex())
-            await MainActor.run {
+            do {
+                try await APIClient.shared.createCategory(name: name, color: color.toHex())
                 onSaved()
                 dismiss()
+            } catch {
+                isLoading = false
+                OperationFeedback.failed(error)
             }
         }
     }

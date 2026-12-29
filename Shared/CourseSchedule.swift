@@ -111,8 +111,12 @@ nonisolated struct CourseSchedule: Decodable, Equatable {
     let semester: Semester?
     let courses: [Course]
     let supportsSemester: Bool
+    var teachingEnabled: Bool?
 
-    enum CodingKeys: String, CodingKey { case success, semester, courses }
+    enum CodingKeys: String, CodingKey {
+        case success, semester, courses
+        case teachingEnabled = "teaching_enabled"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -120,8 +124,9 @@ nonisolated struct CourseSchedule: Decodable, Equatable {
             throw DecodingError.dataCorruptedError(forKey: .success, in: c, debugDescription: "加载课表失败")
         }
         supportsSemester = c.contains(.semester)
+        teachingEnabled = try c.decodeIfPresent(Bool.self, forKey: .teachingEnabled)
         semester = try c.decodeIfPresent(Semester.self, forKey: .semester)
-        courses = try c.decode([Course].self, forKey: .courses).filter { !$0.courseCode.isEmpty }
+        courses = try c.decode([Course].self, forKey: .courses)
     }
 
     func courses(inWeek week: Int?) -> [Course] {
@@ -137,7 +142,9 @@ nonisolated struct CourseSchedule: Decodable, Equatable {
         }
     }
 
+    // The management grid uses courses(inWeek:) even when reminders are disabled.
     func courses(on date: Date) -> [Course] {
+        guard teachingEnabled != false else { return [] }
         let day = SchoolCalendar.calendar.component(.weekday, from: date) - 1
         return courses(inWeek: semester?.week(on: date))
             .filter { $0.day == day }

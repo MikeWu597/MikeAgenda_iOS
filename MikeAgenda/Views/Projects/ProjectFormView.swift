@@ -31,7 +31,7 @@ struct ProjectFormView: View {
                         Spacer()
                     }
                 }
-                .disabled(name.isEmpty || isLoading)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
             }
         }
         .navigationTitle("创建项目")
@@ -44,10 +44,13 @@ struct ProjectFormView: View {
     private func save() {
         isLoading = true
         Task {
-            try? await APIClient.shared.createProject(name: name, color: color.toHex())
-            await MainActor.run {
+            do {
+                try await APIClient.shared.createProject(name: name, color: color.toHex())
                 onSaved()
                 dismiss()
+            } catch {
+                isLoading = false
+                OperationFeedback.failed(error)
             }
         }
     }
