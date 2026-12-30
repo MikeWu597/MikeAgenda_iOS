@@ -41,7 +41,10 @@ struct CourseScheduleChecks {
         """
         let plan = try schedule(snapshot)
         precondition(plan.supportsSemester && plan.courses.count == 6)
+        precondition(!plan.supportsReadingWeekNumbering)
         precondition(plan.semester?.readingWeeks == [2, 4])
+        precondition(plan.semester?.readingWeeksCounted == true && plan.semester?.numberedWeekCount == 4)
+        precondition(plan.semester?.weekNumber(for: 2) == 2 && plan.semester?.isTeachingWeek(2) == false)
         precondition(plan.semester?.isReadingWeek(on: date("2027-01-02")) == true)
         precondition(plan.courses(inWeek: nil).isEmpty && plan.courses(inWeek: 0).isEmpty)
         precondition(plan.courses(inWeek: 2).isEmpty && plan.courses(inWeek: 4).isEmpty)
@@ -53,6 +56,38 @@ struct CourseScheduleChecks {
         precondition(plan.courses(on: date("2027-01-04")).map(\.id) == [2, 1])
         precondition(plan.courses(on: date("2027-01-10")).isEmpty)
         precondition(plan.courses(on: date("2027-01-18")).isEmpty)
+        let shifted = try schedule(snapshot.replacingOccurrences(of: #""revision":5"#, with: #""revision":5,"reading_weeks_counted":false"#))
+        let term = shifted.semester!
+        precondition(!term.readingWeeksCounted && term.numberedWeekCount == 2 && term.weekCount == 4)
+        precondition(term.status(on: date("2027-01-01")) == "Reading Week")
+        precondition(term.status(on: date("2027-01-04")) == "第 2 周")
+        precondition(shifted.courses(on: date("2026-12-28")).isEmpty)
+        precondition(shifted.courses(on: date("2027-01-03")).isEmpty)
+        precondition(shifted.courses(on: date("2027-01-04")).map(\.id) == [3, 1])
+        precondition(shifted.courses(on: date("2027-01-10")).map(\.id) == [4])
+        precondition(shifted.courses(on: date("2027-01-11")).isEmpty)
+        precondition(shifted.courses(on: date("2027-01-18")).isEmpty)
+        precondition(shifted.courses == plan.courses)
+        for counted in [true, false] {
+            for mask in 0..<16 {
+                let slots = 1...4
+                let breaks = Set(slots.filter { mask & (1 << ($0 - 1)) != 0 })
+                let preview = Semester(name: "Test", firstWeek: term.start, lastWeek: term.end,
+                                       readingWeeks: breaks, readingWeeksCounted: counted)
+                var number = 0
+                var teaching = [Int]()
+                for position in slots {
+                    let paused = breaks.contains(position)
+                    if counted || !paused { number += 1 }
+                    if !paused { teaching.append(number) }
+                    precondition(preview.weekNumber(for: position) == (paused && !counted ? nil : number))
+                    precondition(preview.week(on: preview.date(week: position)) == position)
+                    precondition(preview.isReadingWeek(on: preview.date(week: position, day: 0)) == paused)
+                }
+                precondition(preview.numberedWeekCount == number)
+                precondition(slots.filter(preview.isTeachingWeek) == teaching)
+            }
+        }
         let restored = try schedule(snapshot.replacingOccurrences(of: "\"reading_weeks\":[2,4],", with: ""))
         precondition(restored.courses == plan.courses)
         precondition(restored.courses(on: date("2027-01-03")).map(\.id) == [4])
@@ -62,6 +97,8 @@ struct CourseScheduleChecks {
         precondition(!old.supportsSemester && old.courses(on: date("2027-01-17")).map(\.id) == [7])
         let empty = try schedule(#"{"success":true,"semester":null,"courses":[]}"#)
         precondition(empty.supportsSemester && empty.semester == nil && empty.courses(inWeek: nil).isEmpty)
+        let fresh = try schedule(#"{"success":true,"supports_reading_week_numbering":true,"semester":null,"courses":[]}"#)
+        precondition(fresh.supportsReadingWeekNumbering && fresh.semester == nil)
         precondition(Course.minutes("09:05") == 545 && Course.minutes("24:00") == nil)
         precondition(Course.weekSummary([7, 2, 1, 1, 3, 5]) == "第 1–3、5、7 周")
         precondition(Course.weekSummary([1, 3, 5]) == "第 1–5 周（单周）")

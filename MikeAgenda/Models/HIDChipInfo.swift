@@ -65,7 +65,7 @@ struct HIDManagementRead {
                 command = next
                 let reply = try await send(next)
                 let sw = String(format: "%04X", reply.status)
-                result.diagnostics.append("\(next.title) · SW \(sw) · \(reply.data.count) 字节")
+                result.diagnostics.append("\(next.title)  SW \(sw)，\(reply.data.count) 字节")
                 switch reply.status {
                 case 0x6982, 0x6985: result.diagnostics.append("卡片未允许当前操作，已停止读取。")
                 case 0x6A82: result.diagnostics.append("未找到管理号文件。")

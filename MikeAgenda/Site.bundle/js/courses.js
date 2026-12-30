@@ -71,9 +71,16 @@ Vue.createApp({
         week() { return this.selectedWeek ?? this.currentWeek; },
         status() {
             if (!this.currentWeek) return this.today < this.term.start_date ? '尚未开学' : '学期已结束';
-            return `第 ${this.currentWeek} 周` + (this.cal.isBreak(this.term, this.currentWeek) ? ' · Reading Week' : '');
+            return this.weekLabel(this.term, this.currentWeek);
         },
-        weeks() { return Array.from({ length: this.term?.week_count || 0 }, (_, i) => i + 1); },
+        weeks() {
+            return Array.from({ length: this.term ? this.cal.numberedWeekCount(this.term) : 0 }, (_, i) => i + 1);
+        },
+        readingSummary() {
+            const breaks = this.term.reading_weeks;
+            return this.term.reading_weeks_counted === false
+                ? breaks.map(n => this.range(n)).join('、') : this.cal.summary(breaks);
+        },
         allCourses() {
             return this.schedule.courses.slice().sort((a, b) =>
                 (a.day + 6) % 7 - (b.day + 6) % 7 || a.start_time.localeCompare(b.start_time));
@@ -90,9 +97,25 @@ Vue.createApp({
             }));
         },
         title() { return this.editingTerm ? '学期设置' : this.form.id ? '编辑课程' : '添加课程'; },
-        preview() { return this.cal.semester(this.form.first, this.form.last); },
-        reading() { return this.form.reading_weeks.filter(n => n <= this.preview.week_count); },
-        effective() { return (this.form.teaching_weeks ?? this.weeks).filter(n => !this.cal.isBreak(this.term, n)); },
+        preview() {
+            const dates = this.cal.semester(this.form.first, this.form.last);
+            if (!dates) return null;
+            return { ...dates, reading_weeks: this.form.reading_weeks.filter(n => n <= dates.week_count),
+                reading_weeks_counted: this.form.reading_weeks_counted };
+        },
+        reading() { return this.preview.reading_weeks; },
+        weekCells() {
+            const term = this.editingTerm ? this.preview : this.term;
+            if (!term) return [];
+            return Array.from({ length: term.week_count }, (_, i) => {
+                const position = i + 1;
+                const number = this.cal.weekNumber(term, position);
+                const date = this.cal.shortDate(this.cal.dateOf(term, position, this.editingTerm ? 1 : this.form.day));
+                return { position, number, date, paused: this.cal.isBreak(term, position),
+                    label: `${this.weekLabel(term, position)}，${date}` };
+            });
+        },
+        effective() { return (this.form.teaching_weeks ?? this.weeks).filter(n => this.cal.isTeachingWeek(this.term, n)); },
         invalidTime() { return this.form.start_time >= this.form.end_time; },
         missingWeeks() {
             if (!this.form.is_active || this.editingTerm || !this.term) return false;
@@ -130,7 +153,17 @@ Vue.createApp({
             const { dateOf, shortDate } = this.cal;
             return `${shortDate(dateOf(this.term, n))}–${shortDate(dateOf(this.term, n, 0))}`;
         },
-        courseTitle(c) { return `${c.course_code} · ${c.course_name}\n${c.start_time}–${c.end_time} ${c.venue || ''}`; },
+        weekLabel(term, position, compact = false) {
+            const number = this.cal.weekNumber(term, position);
+            if (number == null) return 'Reading Week';
+            const suffix = compact ? ' 停课' : '（Reading Week）';
+            return `第 ${number} 周` + (this.cal.isBreak(term, position) ? suffix : '');
+        },
+        weekTotal(term) {
+            const count = this.cal.numberedWeekCount(term);
+            return `共 ${term.week_count} 周` + (count === term.week_count ? '' : `，${count} 周计入周号`);
+        },
+        courseTitle(c) { return `${c.course_code} ${c.course_name}\n${c.start_time}–${c.end_time} ${c.venue || ''}`; },
         neighbor(delta) {
             return (this.week ?? (this.today < this.term.start_date ? 0 : this.term.week_count + 1)) + delta;
         },
@@ -156,7 +189,8 @@ Vue.createApp({
             this.form = {
                 name: this.term?.name || '', first,
                 last: this.term?.end_date || this.cal.addDays(first, 18 * 7 - 1),
-                reading_weeks: [...(this.term?.reading_weeks || [])]
+                reading_weeks: [...(this.term?.reading_weeks || [])],
+                reading_weeks_counted: this.term?.reading_weeks_counted ?? true
             };
             this.dialog = true;
         },
@@ -222,7 +256,8 @@ Vue.createApp({
                 if (this.editingTerm) {
                     const { start_date, end_date } = this.preview;
                     await this.persist('setSemester', {
-                        name: this.form.name, start_date, end_date, reading_weeks: this.reading, semester_revision
+                        name: this.form.name, start_date, end_date, reading_weeks: this.reading,
+                        reading_weeks_counted: this.form.reading_weeks_counted, semester_revision
                     });
                 } else {
                     await this.persist('addOrUpdateCourse', {

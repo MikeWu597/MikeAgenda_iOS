@@ -46,13 +46,17 @@ nonisolated struct Semester: Decodable, Equatable, Identifiable {
     let start: Date
     let end: Date
     let revision: Int
+    // Calendar positions stay fixed for date navigation and break selection.
+    let weekCount: Int
     let readingWeeks: Set<Int>
+    let readingWeeksCounted: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, revision
         case start = "start_date"
         case end = "end_date"
         case readingWeeks = "reading_weeks"
+        case readingWeeksCounted = "reading_weeks_counted"
     }
 
     init(from decoder: Decoder) throws {
@@ -60,29 +64,52 @@ nonisolated struct Semester: Decodable, Equatable, Identifiable {
         id = try c.decode(Int.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 0
-        readingWeeks = try c.decodeIfPresent(Set<Int>.self, forKey: .readingWeeks) ?? []
+        readingWeeksCounted = try c.decodeIfPresent(Bool.self, forKey: .readingWeeksCounted) ?? true
         guard let first = SchoolCalendar.date(try c.decode(String.self, forKey: .start)),
               let last = SchoolCalendar.date(try c.decode(String.self, forKey: .end)),
               first <= last, first == SchoolCalendar.monday(of: first), last == SchoolCalendar.sunday(of: last)
         else { throw DecodingError.dataCorruptedError(forKey: .start, in: c, debugDescription: "无效的学期日期") }
         start = first
         end = last
+        let count = Self.calendarWeekCount(from: first, to: last)
+        weekCount = count
+        let breaks = try c.decodeIfPresent(Set<Int>.self, forKey: .readingWeeks) ?? []
+        readingWeeks = breaks.filter { $0 > 0 && $0 <= count }
     }
 
-    init(name: String, firstWeek: Date, lastWeek: Date, readingWeeks: Set<Int> = []) {
+    init(name: String, firstWeek: Date, lastWeek: Date, readingWeeks: Set<Int> = [],
+         readingWeeksCounted: Bool = true) {
         id = 1
         self.name = name
         start = SchoolCalendar.monday(of: firstWeek)
         end = SchoolCalendar.sunday(of: lastWeek)
         revision = 0
-        self.readingWeeks = readingWeeks
+        let count = Self.calendarWeekCount(from: start, to: end)
+        weekCount = count
+        self.readingWeeks = readingWeeks.filter { $0 > 0 && $0 <= count }
+        self.readingWeeksCounted = readingWeeksCounted
     }
 
-    var weekCount: Int {
+    private static func calendarWeekCount(from start: Date, to end: Date) -> Int {
         guard end >= start else { return 0 }
         return (SchoolCalendar.calendar.dateComponents([.day], from: start, to: end).day ?? 0) / 7 + 1
     }
 
+    var numberedWeekCount: Int { weekCount - (readingWeeksCounted ? 0 : readingWeeks.count) }
+
+    /// Convert a calendar position to the number used by teaching_weeks.
+    func weekNumber(for calendarWeek: Int) -> Int? {
+        guard calendarWeek > 0, calendarWeek <= weekCount else { return nil }
+        guard !readingWeeksCounted else { return calendarWeek }
+        guard !readingWeeks.contains(calendarWeek) else { return nil }
+        return calendarWeek - readingWeeks.filter { $0 < calendarWeek }.count
+    }
+
+    func isTeachingWeek(_ number: Int) -> Bool {
+        number > 0 && number <= numberedWeekCount && (!readingWeeksCounted || !readingWeeks.contains(number))
+    }
+
+    /// Returns the calendar position, including unnumbered Reading Weeks.
     func week(on date: Date) -> Int? {
         let cal = SchoolCalendar.calendar
         let day = cal.startOfDay(for: date)
@@ -98,10 +125,13 @@ nonisolated struct Semester: Decodable, Equatable, Identifiable {
         week(on: date).map(readingWeeks.contains) ?? false
     }
 
+    func weekLabel(for calendarWeek: Int) -> String {
+        guard let number = weekNumber(for: calendarWeek) else { return "Reading Week" }
+        return "第 \(number) 周" + (readingWeeks.contains(calendarWeek) ? "（Reading Week）" : "")
+    }
+
     func status(on date: Date) -> String {
-        if let week = week(on: date) {
-            return "第 \(week) 周" + (readingWeeks.contains(week) ? " · Reading Week" : "")
-        }
+        if let week = week(on: date) { return weekLabel(for: week) }
         return date < start ? "尚未开学" : "学期已结束"
     }
 }
@@ -111,10 +141,12 @@ nonisolated struct CourseSchedule: Decodable, Equatable {
     let semester: Semester?
     let courses: [Course]
     let supportsSemester: Bool
+    let supportsReadingWeekNumbering: Bool
     var teachingEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case success, semester, courses
+        case supportsReadingWeekNumbering = "supports_reading_week_numbering"
         case teachingEnabled = "teaching_enabled"
     }
 
@@ -124,21 +156,26 @@ nonisolated struct CourseSchedule: Decodable, Equatable {
             throw DecodingError.dataCorruptedError(forKey: .success, in: c, debugDescription: "加载课表失败")
         }
         supportsSemester = c.contains(.semester)
+        supportsReadingWeekNumbering = try c.decodeIfPresent(Bool.self, forKey: .supportsReadingWeekNumbering) ?? false
         teachingEnabled = try c.decodeIfPresent(Bool.self, forKey: .teachingEnabled)
         semester = try c.decodeIfPresent(Semester.self, forKey: .semester)
         courses = try c.decode([Course].self, forKey: .courses)
     }
 
-    func courses(inWeek week: Int?) -> [Course] {
+    func courses(inWeek calendarWeek: Int?) -> [Course] {
+        let number: Int?
         if let semester {
-            guard let week, week > 0, week <= semester.weekCount,
-                  !semester.readingWeeks.contains(week) else { return [] }
+            guard let calendarWeek, !semester.readingWeeks.contains(calendarWeek),
+                  let week = semester.weekNumber(for: calendarWeek) else { return [] }
+            number = week
+        } else {
+            number = calendarWeek
         }
         return courses.filter { course in
             guard course.isActive else { return false }
             if let id = course.semesterID, id != semester?.id { return false }
             guard let selected = course.teachingWeeks else { return true }
-            return week.map(selected.contains) ?? false
+            return number.map(selected.contains) ?? false
         }
     }
 

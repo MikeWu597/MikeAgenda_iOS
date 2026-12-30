@@ -47,7 +47,7 @@ struct LocalAlarmListView: View {
                         Button { editing = alarm } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(alarm.timeText).font(.system(size: 36, weight: .light, design: .rounded))
-                                Text(alarm.name + " · " + alarm.repeatText).font(.subheadline)
+                                Text("\(alarm.name)（\(alarm.repeatText)）").font(.subheadline)
                                 Text(alarm.tasks.isEmpty ? "请编辑并添加唤醒任务" : alarm.tasks.map { $0.kind.title }.joined(separator: "、")).font(.caption).foregroundStyle(.secondary)
                                 if alarm.enabled, let next = alarm.nextFire() {
                                     Text("下次：" + next.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
@@ -72,8 +72,8 @@ struct LocalAlarmListView: View {
                 Section("最近记录") {
                     ForEach(Array(controller.archive.sessions.filter { $0.finishedAt != nil }.suffix(10).reversed())) { session in
                         VStack(alignment: .leading) {
-                            Text((session.isTest ? "测试 · " : "") + session.alarm.name)
-                            Text((session.manuallyEnded ? "手动结束" : "任务完成") + " · " + (session.finishedAt ?? session.createdAt).formatted(date: .abbreviated, time: .shortened))
+                            Text((session.isTest ? "测试 " : "") + session.alarm.name)
+                            Text((session.manuallyEnded ? "手动结束" : "任务完成") + "  " + (session.finishedAt ?? session.createdAt).formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -164,10 +164,10 @@ struct AlarmEditorView: View {
             } header: {
                 Text("重复日期")
             } footer: {
-                Text(alarm.repeatText + " · 跟随设备当地时间")
+                Text(alarm.repeatText + "，跟随设备当地时间")
             }
             Section {
-                Label("电子闹钟 · 尖锐蜂鸣", systemImage: "speaker.wave.3.fill")
+                Label("电子闹钟（尖锐蜂鸣）", systemImage: "speaker.wave.3.fill")
             } header: { Text("声音") } footer: {
                 Text("使用内置正弦波电子铃声，由系统闹钟播放。不提供静音或音量设置，实际响度仍受系统音量影响。")
             }
@@ -429,7 +429,7 @@ struct AlarmRehearsalView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("前台演练 · " + alarm.name) {
+                Section("前台演练（\(alarm.name)）") {
                     ForEach(alarm.tasks) { task in
                         Button {
                             selected = task

@@ -153,6 +153,7 @@ final class CourseListViewModel {
         let term = Semester(name: "Fall", firstWeek: SchoolCalendar.date("2026-09-07")!,
                             lastWeek: SchoolCalendar.date("2026-10-04")!, readingWeeks: [2])
         let initial = try await api.saveSemester(term, revision: 0, confirmation: nil)
+        precondition(initial.supportsReadingWeekNumbering && initial.semester?.readingWeeksCounted == true)
         let revision = initial.semester!.revision
         var draft = Course(courseCode: "A", courseName: "Lab", courseColor: "rgba(10,20,30,0.5)", venue: "Library",
                            instructorName: "Name", day: 1, startTime: "09:00", endTime: "10:00",
@@ -163,14 +164,30 @@ final class CourseListViewModel {
         draft.courseCode = "B"
         draft.teachingWeeks = [2,3]
         _ = try await api.addOrUpdateCourse(draft, revision: revision, confirmation: nil)
-        let changed = Semester(name: "Fall", firstWeek: term.start, lastWeek: term.end, readingWeeks: [])
+        let changed = Semester(name: "Fall", firstWeek: term.start, lastWeek: term.end,
+                               readingWeeks: [2], readingWeeksCounted: false)
         do {
             _ = try await api.saveSemester(changed, revision: revision, confirmation: nil)
-            preconditionFailure("Expected conflict when removing a reading week")
+            preconditionFailure("Expected conflict when week 2 moves past the break")
         } catch let approval as ScheduleConfirmation {
             precondition(approval.code == .conflict && approval.confirmationID != nil)
             let ok = try await api.saveSemester(changed, revision: revision, confirmation: approval)
-            precondition(ok.courses(inWeek: 2).count == 2)
+            precondition(ok.semester?.readingWeeksCounted == false && ok.semester?.numberedWeekCount == 3)
+            precondition(ok.courses(inWeek: 2).isEmpty && ok.courses(inWeek: 3).count == 2)
+            precondition(ok.courses(on: SchoolCalendar.date("2026-09-21")!).count == 2)
+            let reloaded = try await api.getCourseSchedule()
+            precondition(reloaded.semester == ok.semester && reloaded.courses == ok.courses)
+            let reset = try await api.saveSemester(term, revision: reloaded.semester!.revision, confirmation: nil)
+            precondition(reset.courses(inWeek: 3).count == 1 && reset.semester?.readingWeeksCounted == true)
+            let resumed = Semester(name: term.name, firstWeek: term.start, lastWeek: term.end)
+            do {
+                _ = try await api.saveSemester(resumed, revision: reset.semester!.revision, confirmation: nil)
+                preconditionFailure("Expected conflict when removing a reading week")
+            } catch let notice as ScheduleConfirmation {
+                precondition(notice.code == .conflict)
+                let restored = try await api.saveSemester(resumed, revision: reset.semester!.revision, confirmation: notice)
+                precondition(restored.courses(inWeek: 2).count == 2)
+            }
         }
         try await api.setTeachingStatus(false)
         let hidden = try await api.getCourseSchedule()

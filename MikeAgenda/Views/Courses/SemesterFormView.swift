@@ -2,23 +2,28 @@ import SwiftUI
 
 struct SemesterFormView: View {
     private let revision: Int
+    private let supportsNumbering: Bool
     @State private var name: String
     @State private var first: Date
     @State private var last: Date
     @State private var readingWeeks: Set<Int>
+    @State private var readingWeeksCounted: Bool
 
-    init(semester: Semester?) {
+    init(semester: Semester?, supportsNumbering: Bool) {
         let start = semester?.start ?? SchoolCalendar.monday(of: Date())
+        self.supportsNumbering = supportsNumbering
         revision = semester?.revision ?? 0
         _name = State(initialValue: semester?.name ?? "")
         _first = State(initialValue: start)
         _last = State(initialValue: semester?.end ?? SchoolCalendar.addingDays(18 * 7 - 1, to: start))
         _readingWeeks = State(initialValue: semester?.readingWeeks ?? [])
+        _readingWeeksCounted = State(initialValue: semester?.readingWeeksCounted ?? true)
     }
 
     var body: some View {
         let draft = Semester(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                             firstWeek: first, lastWeek: last, readingWeeks: readingWeeks)
+                             firstWeek: first, lastWeek: last, readingWeeks: readingWeeks,
+                             readingWeeksCounted: readingWeeksCounted)
         Form {
             Section {
                 TextField("学期名称", text: $name)
@@ -35,6 +40,9 @@ struct SemesterFormView: View {
                     LabeledContent("开学周一", value: SchoolCalendar.iso(draft.start))
                     LabeledContent("结束周日", value: SchoolCalendar.iso(draft.end))
                     LabeledContent("总周数", value: "\(draft.weekCount) 周")
+                    if draft.numberedWeekCount != draft.weekCount {
+                        LabeledContent("计入周号", value: "\(draft.numberedWeekCount) 周")
+                    }
                     LabeledContent("当前进度", value: draft.status(on: Date()))
                 } else {
                     Text("最后一周不能早于第一周。").foregroundStyle(.red)
@@ -42,9 +50,11 @@ struct SemesterFormView: View {
             }
 
             if draft.weekCount > 0 {
-                let selected = readingWeeks.filter { $0 <= draft.weekCount }
+                let selected = draft.readingWeeks
                 Section {
-                    WeekSelectionGrid(semester: draft, day: 1, selection: selected) { week in
+                    Toggle("占用周号", isOn: $readingWeeksCounted)
+                        .disabled(!supportsNumbering)
+                    WeekSelectionGrid(semester: draft, day: 1, selection: selected, selectingBreaks: true) { week in
                         if !readingWeeks.insert(week).inserted { readingWeeks.remove(week) }
                     }
                     if !selected.isEmpty {
@@ -58,7 +68,13 @@ struct SemesterFormView: View {
                     }
                     .textCase(nil)
                 } footer: {
-                    Text("可多选。所选周的所有课程停课，周号照常计算。取消选择后恢复原有安排。")
+                    if !supportsNumbering {
+                        Text("所选周停课，周号照常计算。更新服务端后可更改计号方式。")
+                    } else {
+                        Text(readingWeeksCounted
+                             ? "可多选。所选周的所有课程停课，周号照常计算。取消选择后恢复原有安排。"
+                             : "可多选。所选周停课且不占用周号，复课后接着编号。学期结束日期不变。")
+                    }
                 }
             }
 

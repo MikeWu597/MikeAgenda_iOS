@@ -23,7 +23,7 @@ struct CourseFormView: View {
         guard draft.isActive, let semester else { return false }
         if draft.teachingWeeks?.isEmpty == true { return true }
         if original?.isActive == true && original?.teachingWeeks == draft.teachingWeeks { return false }
-        if let weeks = draft.teachingWeeks { return weeks.allSatisfy(semester.readingWeeks.contains) }
+        if let weeks = draft.teachingWeeks { return !weeks.contains(where: semester.isTeachingWeek) }
         return semester.readingWeeks.count == semester.weekCount
     }
     private var canSave: Bool {
@@ -98,9 +98,9 @@ private struct TeachingWeekPicker: View {
     let isActive: Bool
     @Binding var selection: [Int]?
 
-    private var weeks: ClosedRange<Int> { 1...semester.weekCount }
+    private var weeks: Range<Int> { 1..<(semester.numberedWeekCount + 1) }
     private var selected: Set<Int> { Set(selection ?? Array(weeks)) }
-    private var count: Int { selected.subtracting(semester.readingWeeks).count }
+    private var count: Int { selected.filter(semester.isTeachingWeek).count }
 
     var body: some View {
         Section {
@@ -114,8 +114,7 @@ private struct TeachingWeekPicker: View {
             .controlSize(.small)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            WeekSelectionGrid(semester: semester, day: day, selection: selected,
-                              disabledWeeks: semester.readingWeeks) { week in
+            WeekSelectionGrid(semester: semester, day: day, selection: selected) { week in
                 var next = selected
                 if !next.insert(week).inserted { next.remove(week) }
                 selection = next.sorted()
@@ -128,9 +127,9 @@ private struct TeachingWeekPicker: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(Course.weekSummary(selection) + (selection == nil ? " · 学期延长时自动包含新增周次" : ""))
+                Text(Course.weekSummary(selection) + (selection == nil ? "，学期延长时自动包含新增周次" : ""))
                 if !semester.readingWeeks.isEmpty {
-                    Text("Reading Week 停课，保留原授课规则。")
+                    Text(semester.readingWeeksCounted ? "Reading Week 停课，保留原授课规则。" : "Reading Week 停课，不占用周号。")
                 }
             }
         }

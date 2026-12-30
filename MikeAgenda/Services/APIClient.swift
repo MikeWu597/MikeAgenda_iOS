@@ -177,7 +177,8 @@ final class APIClient {
         var body: [String: Any] = [
             "name": semester.name, "start_date": SchoolCalendar.iso(semester.start),
             "end_date": SchoolCalendar.iso(semester.end), "semester_revision": revision,
-            "reading_weeks": semester.readingWeeks.sorted().filter { $0 <= semester.weekCount },
+            "reading_weeks": semester.readingWeeks.sorted(),
+            "reading_weeks_counted": semester.readingWeeksCounted,
             "confirm_trim": confirmation?.code == .trim,
             "allow_conflict": confirmation?.code == .conflict
         ]

@@ -18,6 +18,7 @@ struct CourseListView: View {
     @State private var pendingDelete: Course?
     @State private var deletionError: String?
     @State private var showAll = false
+    // Keep navigation anchored to dates, including unnumbered Reading Weeks.
     @State private var selectedWeek: Int?
     @State private var today = Date()
 
@@ -102,7 +103,8 @@ struct CourseListView: View {
         .sheet(item: $editor) { destination in
             NavigationStack {
                 switch destination {
-                case .semester(let term): SemesterFormView(semester: term)
+                case .semester(let term):
+                    SemesterFormView(semester: term, supportsNumbering: model.schedule?.supportsReadingWeekNumbering == true)
                 case .course(let course, let term): CourseFormView(course: course, semester: term)
                 }
             }
@@ -144,14 +146,14 @@ struct CourseListView: View {
                         Button {
                             selectedWeek = n == currentWeek ? nil : n
                         } label: {
-                            let label = "第 \(n) 周  ·  \(weekRange(term, n))" + (term.readingWeeks.contains(n) ? " · Reading Week" : "")
+                            let label = "\(term.weekLabel(for: n))  \(weekRange(term, n))"
                             if n == week { Label(label, systemImage: "checkmark") } else { Text(label) }
                         }
                     }
                 } label: {
                     VStack(spacing: 3) {
                         HStack(spacing: 5) {
-                            Text(week.map { "第 \($0) 周 / 共 \(term.weekCount) 周" } ?? term.status(on: today))
+                            Text(weekTitle(term))
                                 .font(.headline)
                             Image(systemName: "chevron.down").font(.caption.bold())
                         }
@@ -170,6 +172,12 @@ struct CourseListView: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 8)
+    }
+
+    private func weekTitle(_ term: Semester) -> String {
+        guard let week else { return term.status(on: today) }
+        guard let number = term.weekNumber(for: week) else { return "Reading Week" }
+        return "第 \(number) 周 / 共 \(term.numberedWeekCount) 周"
     }
 
     private func weekRange(_ term: Semester, _ n: Int) -> String {
@@ -204,9 +212,10 @@ struct CourseListView: View {
                            action: { selectedWeek = before ? 1 : term.weekCount },
                            actionLabel: before ? "查看第一周" : "查看最后一周")
                 .frame(maxHeight: .infinity)
-        } else if let week, semester?.readingWeeks.contains(week) == true {
+        } else if let week, let semester, semester.readingWeeks.contains(week) {
             ContentUnavailableView("Reading Week", systemImage: "book",
-                                   description: Text("本周停课，其他周次的安排不变。"))
+                                   description: Text(semester.readingWeeksCounted
+                                                     ? "本周停课，其他周次的安排不变。" : "本周停课，不占用周号。"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visibleCourses.isEmpty {
             noCourses
@@ -229,7 +238,10 @@ struct CourseListView: View {
         } else {
             List {
                 if let semester, !semester.readingWeeks.isEmpty {
-                    Label("Reading Week 停课 · " + Course.weekSummary(semester.readingWeeks.sorted()), systemImage: "book")
+                    let breaks = semester.readingWeeks.sorted()
+                    let summary = semester.readingWeeksCounted ? Course.weekSummary(breaks)
+                        : breaks.map { weekRange(semester, $0) }.joined(separator: "、")
+                    Label("Reading Week 停课  " + summary, systemImage: "book")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -243,9 +255,9 @@ struct CourseListView: View {
                                         RoundedRectangle(cornerRadius: 3)
                                             .fill(Color(hex: course.courseColor ?? "#409eff")).frame(width: 5)
                                         VStack(alignment: .leading, spacing: 4) {
-                                            Text("\(course.courseCode) · \(course.courseName)").font(.headline)
+                                            Text("\(course.courseCode) \(course.courseName)").font(.headline)
                                             Text([course.startTime + "–" + course.endTime, course.venue ?? ""]
-                                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                                                .filter { !$0.isEmpty }.joined(separator: "  "))
                                             Text(Course.weekSummary(course.teachingWeeks))
                                                 .font(.caption).foregroundStyle(.secondary)
                                         }

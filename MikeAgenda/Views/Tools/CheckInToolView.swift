@@ -284,7 +284,7 @@ struct CheckInToolView: View {
         guard let item = try? await request.mapItems.first else { return fallback }
         let full = item.addressRepresentations?.fullAddress(includingRegion: true, singleLine: true) ?? ""
         if let poi = item.name, !poi.isEmpty, !full.contains(poi) {
-            return full.isEmpty ? poi : "\(full) · \(poi)"
+            return full.isEmpty ? poi : "\(full)（\(poi)）"
         }
         return full.isEmpty ? fallback : full
     }

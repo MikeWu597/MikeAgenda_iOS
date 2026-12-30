@@ -169,7 +169,6 @@ struct DashboardView: View {
                 Text(course.courseName)
                     .font(.caption)
                 if let venue = course.venue, !venue.isEmpty {
-                    Text("·")
                     Label(venue, systemImage: "mappin")
                         .font(.caption)
                 }

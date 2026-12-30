@@ -105,7 +105,7 @@ struct HIDToolView: View {
                 LabeledContent("PACE 支持标记", value: pace ? "是" : "否")
             }
         } header: {
-            Text("芯片信息 · ISO 7816")
+            Text("芯片信息（ISO 7816）")
         } footer: {
             Text("应用标识用于选择卡片应用。标签标识与公民身份号码不同，读到这些数据也无法验证证件真伪。")
         }

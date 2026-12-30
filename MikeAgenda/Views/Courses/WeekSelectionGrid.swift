@@ -5,21 +5,23 @@ struct WeekSelectionGrid: View {
     let semester: Semester
     let day: Int
     let selection: Set<Int>
-    var disabledWeeks: Set<Int> = []
+    var selectingBreaks = false
     let toggle: (Int) -> Void
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 50), spacing: 7)], spacing: 8) {
             ForEach(1...semester.weekCount, id: \.self) { week in
-                let paused = disabledWeeks.contains(week)
-                let selected = !paused && selection.contains(week)
+                let number = semester.weekNumber(for: week)
+                let paused = !selectingBreaks && semester.readingWeeks.contains(week)
+                let value = selectingBreaks ? week : number
+                let selected = !paused && value.map(selection.contains) == true
                 let date = SchoolCalendar.shortDate(semester.date(week: week, day: day))
                 Button {
-                    toggle(week)
+                    if let value { toggle(value) }
                 } label: {
                     VStack(spacing: 3) {
-                        Text("\(week)").font(.headline.monospacedDigit())
-                        Text(paused ? "停课" : date).font(.caption2.monospacedDigit())
+                        Text(number.map(String.init) ?? "停课").font(.headline.monospacedDigit())
+                        Text(paused && number != nil ? "停课" : date).font(.caption2.monospacedDigit())
                     }
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity)
@@ -29,7 +31,7 @@ struct WeekSelectionGrid: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(paused)
-                .accessibilityLabel("第 \(week) 周，\(date)" + (paused ? "，Reading Week 停课" : ""))
+                .accessibilityLabel("\(semester.weekLabel(for: week))，\(date)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

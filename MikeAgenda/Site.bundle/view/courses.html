@@ -79,6 +79,7 @@
         .input:focus { outline: 1px solid #409eff; }
         .error { color: #c73737; }
         .summary { padding: 11px; border-radius: 8px; background: #f3f7fe; }
+        .term-period { display: flex; flex-wrap: wrap; column-gap: 12px; }
         .weeks { display: grid; gap: 7px; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); }
         .week-cell {
             display: grid; justify-items: center; padding: 5px 0; border: 1px solid #dce2eb;
@@ -130,7 +131,11 @@
                 <div class="toolbar">
                     <div v-if="term">
                         <div class="term-name">{{ term.name }}</div>
-                        <div class="muted">{{ term.start_date }} 至 {{ term.end_date }} · 共 {{ term.week_count }} 周 · {{ status }}</div>
+                        <div class="muted term-period">
+                            <span>{{ term.start_date }} 至 {{ term.end_date }}</span>
+                            <span>{{ weekTotal(term) }}</span>
+                            <span>{{ status }}</span>
+                        </div>
                     </div>
                     <el-button v-else-if="supportsSemester" link type="primary" @click="openTerm">设置学期，按周安排课程</el-button>
                     <span class="muted" v-else>当前服务器仅支持每周课表，升级服务端后可设置学期。</span>
@@ -146,7 +151,7 @@
                         <select v-model="selectedWeek" aria-label="选择教学周">
                             <option v-if="!currentWeek" :value="null">{{ status }}</option>
                             <option v-for="n in term.week_count" :key="n" :value="n === currentWeek ? null : n">
-                                第{{ n }}周 {{ range(n) }}{{ cal.isBreak(term, n) ? ' 停课' : '' }}
+                                {{ weekLabel(term, n, true) }} {{ range(n) }}
                             </option>
                         </select>
                         <el-button circle @click="move(1)" :disabled="!canMove(1)" aria-label="下一周"><i class="bi bi-chevron-right"></i></el-button>
@@ -163,7 +168,7 @@
                         <div class="empty" v-else-if="cal.isBreak(term, week)">
                             <i class="bi bi-book"></i>
                             <h2>Reading Week</h2>
-                            <span class="muted">本周停课，其他周次的安排不变。</span>
+                            <span class="muted">{{ term.reading_weeks_counted === false ? '本周停课，不占用周号。' : '本周停课，其他周次的安排不变。' }}</span>
                         </div>
                         <div class="empty" v-else-if="!visible.length">
                             <i class="bi bi-calendar3"></i><h2>本周没有安排课程</h2>
@@ -192,10 +197,10 @@
                             </div>
                             <div class="course-list mobile">
                                 <template v-for="d in columns" :key="d.day">
-                                    <strong v-if="d.blocks.length">{{ cal.dayNames[d.day] }} {{ d.date && cal.shortDate(d.date) }} {{ d.date === today ? '· 今天' : '' }}</strong>
+                                    <strong v-if="d.blocks.length">{{ cal.dayNames[d.day] }} {{ d.date && cal.shortDate(d.date) }} {{ d.date === today ? '今天' : '' }}</strong>
                                     <button class="course-row" v-for="{ course } in d.blocks" :key="course.id"
                                         :style="{ '--course': course.course_color }" @click="openCourse(course)">
-                                        <b>{{ course.course_code }} · {{ course.course_name }}</b>
+                                        <b>{{ course.course_code }} {{ course.course_name }}</b>
                                         <span>{{ course.start_time }}–{{ course.end_time }}　{{ course.venue }}</span>
                                     </button>
                                 </template>
@@ -205,10 +210,10 @@
                 </template>
 
                 <div class="course-list" v-else-if="allCourses.length">
-                    <div class="muted" v-if="term?.reading_weeks?.length">Reading Week 停课 · {{ cal.summary(term.reading_weeks) }}</div>
+                    <div class="muted" v-if="term?.reading_weeks?.length">Reading Week 停课 {{ readingSummary }}</div>
                     <button class="course-row spread" v-for="c in allCourses" :key="c.id" :style="{ '--course': c.course_color }" @click="openCourse(c)">
                         <span class="info">
-                            <b>{{ c.course_code }} · {{ c.course_name }}</b>
+                            <b>{{ c.course_code }} {{ c.course_name }}</b>
                             <span>{{ cal.dayNames[c.day] }}　{{ c.start_time }}–{{ c.end_time }}　{{ c.venue }}　{{ c.instructor_name }}</span>
                         </span>
                         <span class="side">{{ cal.summary(c.teaching_weeks) }} <el-tag v-if="!Number(c.is_active)" type="info">已停用</el-tag></span>
@@ -236,18 +241,29 @@
                 </label>
                 <div class="full muted">选择该周任意一天即可。每周从周一开始，到周日结束。</div>
                 <template v-if="preview">
-                    <div class="summary full">{{ preview.start_date }} 至 {{ preview.end_date }} · 共 {{ preview.week_count }} 周</div>
+                    <div class="summary term-period full">
+                        <span>{{ preview.start_date }} 至 {{ preview.end_date }}</span>
+                        <span>{{ weekTotal(preview) }}</span>
+                    </div>
                     <div class="spread full">
-                        <strong>Reading Week · 已选 {{ reading.length }} 周</strong>
+                        <strong>Reading Week（已选 {{ reading.length }} 周）</strong>
                         <el-button link type="primary" :disabled="!reading.length" @click="form.reading_weeks = []">清空停课周</el-button>
                     </div>
+                    <div class="spread full">
+                        <span>占用周号</span>
+                        <el-switch v-model="form.reading_weeks_counted" aria-label="占用周号"
+                                   :disabled="!schedule.supports_reading_week_numbering"></el-switch>
+                    </div>
                     <div class="weeks full">
-                        <button type="button" v-for="n in preview.week_count" :key="n" class="week-cell" :aria-pressed="reading.includes(n)"
-                                :aria-label="'第 ' + n + ' 周'" @click="toggleWeek(n)">
-                            <b>{{ n }}</b><small>{{ cal.shortDate(cal.dateOf(preview, n)) }}</small>
+                        <button type="button" v-for="cell in weekCells" :key="cell.position" class="week-cell" :aria-pressed="cell.paused"
+                                :aria-label="cell.label" @click="toggleWeek(cell.position)">
+                            <b>{{ cell.number ?? '停课' }}</b><small>{{ cell.date }}</small>
                         </button>
                     </div>
-                    <div class="muted full">可多选。所选周的所有课程停课，周号照常计算。取消选择后恢复原有安排。</div>
+                    <div class="muted full" v-if="!schedule.supports_reading_week_numbering">所选周停课，周号照常计算。更新服务端后可更改计号方式。</div>
+                    <div class="muted full" v-else>{{ form.reading_weeks_counted
+                        ? '可多选。所选周的所有课程停课，周号照常计算。取消选择后恢复原有安排。'
+                        : '可多选。所选周停课且不占用周号，复课后接着编号。学期结束日期不变。' }}</div>
                 </template>
                 <div class="error full" v-else>请确认最后一周不早于第一周。</div>
                 <div class="muted full">{{ term ? '修改首周会同步移动上课日期，自定义周次按周号保留。' : '已有课程默认每周授课，可在课程编辑页调整。' }}</div>
@@ -279,14 +295,15 @@
                         <el-button size="small" @click="form.teaching_weeks = []">清空</el-button>
                     </div>
                     <div class="weeks full">
-                        <button type="button" v-for="n in weeks" :key="n" class="week-cell" :aria-label="'第 ' + n + ' 周'"
-                                :disabled="cal.isBreak(term,n)" :aria-pressed="effective.includes(n)" @click="toggleWeek(n)">
-                            <b>{{ n }}</b><small>{{ cal.isBreak(term,n) ? '停课' : cal.shortDate(cal.dateOf(term, n, form.day)) }}</small>
+                        <button type="button" v-for="cell in weekCells" :key="cell.position" class="week-cell" :aria-label="cell.label"
+                                :disabled="cell.paused" :aria-pressed="effective.includes(cell.number)" @click="toggleWeek(cell.number)">
+                            <b>{{ cell.number ?? '停课' }}</b><small>{{ cell.paused && cell.number != null ? '停课' : cell.date }}</small>
                         </button>
                     </div>
                     <div class="muted full">
-                        {{ cal.summary(form.teaching_weeks) }}{{ form.teaching_weeks == null ? ' · 学期延长时自动包含新增周次' : '' }}
-                        <div v-if="term.reading_weeks?.length">Reading Week 停课，保留原授课规则。</div>
+                        {{ cal.summary(form.teaching_weeks) }}{{ form.teaching_weeks == null ? '，学期延长时自动包含新增周次' : '' }}
+                        <div v-if="term.reading_weeks?.length">{{ term.reading_weeks_counted === false
+                            ? 'Reading Week 停课，不占用周号。' : 'Reading Week 停课，保留原授课规则。' }}</div>
                     </div>
                     <div class="error full" v-if="missingWeeks">请至少选择一周，或停用这门课。</div>
                 </template>

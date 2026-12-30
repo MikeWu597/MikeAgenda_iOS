@@ -32,17 +32,36 @@ const CourseSchedule = (() => {
         return { start_date: start, end_date: end, week_count: ((time(end) - time(start)) / DAY + 1) / 7 };
     }
 
+    // Dates, navigation and reading_weeks use calendar positions, even on a break.
     function weekOn(term, date) {
         if (!term || date < term.start_date || date > term.end_date) return null;
         return Math.floor((time(date) - time(term.start_date)) / DAY / 7) + 1;
     }
 
+    function numberedWeekCount(term) {
+        return term.week_count - (term.reading_weeks_counted === false ? (term.reading_weeks?.length ?? 0) : 0);
+    }
+
+    // Only teaching_weeks and displayed week numbers skip unnumbered breaks.
+    function weekNumber(term, week) {
+        if (!term || !week || week < 1 || week > term.week_count) return null;
+        if (term.reading_weeks_counted !== false || !term.reading_weeks?.length) return week;
+        if (isBreak(term, week)) return null;
+        return week - term.reading_weeks.filter(n => n < week).length;
+    }
+
+    function isTeachingWeek(term, number) {
+        return number > 0 && number <= numberedWeekCount(term) &&
+            (term.reading_weeks_counted === false || !isBreak(term, number));
+    }
+
     function inWeek(data, week) {
         const term = data.semester;
-        if (term && (!week || week < 1 || week > term.week_count || isBreak(term, week))) return [];
+        const number = term ? weekNumber(term, week) : week;
+        if (term && (number == null || isBreak(term, week))) return [];
         return (data.courses || []).filter(c => c && Number(c.is_active ?? 1) &&
             (c.semester_id == null || c.semester_id === term?.id) &&
-            (c.teaching_weeks == null || c.teaching_weeks.includes(week)));
+            (c.teaching_weeks == null || c.teaching_weeks.includes(number)));
     }
 
     function onDate(data, date, now = new Date()) {
@@ -74,6 +93,6 @@ const CourseSchedule = (() => {
     }
 
     return { days, dayNames, iso, localDate, addDays, monday, shortDate, isBreak, dateOf, minutes,
-             semester, weekOn, inWeek, onDate, summary };
+             semester, weekOn, weekNumber, numberedWeekCount, isTeachingWeek, inWeek, onDate, summary };
 })();
 if (typeof module !== 'undefined') module.exports = CourseSchedule;
